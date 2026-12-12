@@ -257,6 +257,9 @@ ApplicationWindow {
                         onDayDoubleClicked: function(dateKey) {
                             eventDialog.openForCreate(dateKey, 9 * 60, false)
                         }
+                        onCreateDayRangeSelected: function(startDateKey, endDateKey) {
+                            eventDialog.openForCreate(startDateKey, 0, true, endDateKey, 24 * 60)
+                        }
                         onOverflowClicked: function(dateKey, events) {
                             overflowPopup.dateKey = dateKey
                             overflowPopup.events = events
@@ -268,6 +271,9 @@ ApplicationWindow {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
                         onSlotDoubleClicked: function(dateKey, startMinutes) {
                             eventDialog.openForCreate(dateKey, startMinutes, false)
+                        }
+                        onCreateRangeSelected: function(dateKey, startMinutes, endMinutes) {
+                            eventDialog.openForCreate(dateKey, startMinutes, false, dateKey, endMinutes)
                         }
                     }
                 }

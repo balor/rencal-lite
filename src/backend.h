@@ -18,7 +18,8 @@ class Backend : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(QString activeDateKey READ activeDateKey NOTIFY activeDateChanged)
-    Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY activeDateChanged)
+    Q_PROPERTY(QString headerTitle READ headerTitle NOTIFY headerTitleChanged)
+    Q_PROPERTY(QString defaultCalendarColor READ defaultCalendarColor NOTIFY calendarsChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(bool sidebarVisible READ sidebarVisible NOTIFY sidebarVisibleChanged)
     Q_PROPERTY(QString selectedEventKey READ selectedEventKey NOTIFY selectedEventChanged)
@@ -43,6 +44,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(QObject *agendaModel READ agendaModel CONSTANT)
     Q_PROPERTY(QObject *monthModel READ monthModel CONSTANT)
+    Q_PROPERTY(QObject *monthWeekModel READ monthWeekModel CONSTANT)
     Q_PROPERTY(QObject *weekModel READ weekModel CONSTANT)
     Q_PROPERTY(QObject *calendarListModel READ calendarListModel CONSTANT)
     Q_PROPERTY(QObject *searchModel READ searchModel CONSTANT)
@@ -60,6 +62,7 @@ public:
 
     QString activeDateKey() const { return m_activeDate.toString(Qt::ISODate); }
     QString headerTitle() const;
+    QString defaultCalendarColor() const;
     int viewMode() const { return m_viewMode; }
     bool sidebarVisible() const { return m_sidebarVisible; }
     QString selectedEventKey() const { return m_selectedEventKey; }
@@ -84,6 +87,7 @@ public:
 
     QObject *agendaModel() { return &m_agendaModel; }
     QObject *monthModel() { return &m_monthModel; }
+    QObject *monthWeekModel() { return &m_monthWeekModel; }
     QObject *weekModel() { return &m_weekModel; }
     QObject *calendarListModel() { return &m_calendarListModel; }
     QObject *searchModel() { return &m_searchModel; }
@@ -98,9 +102,20 @@ public:
     Q_INVOKABLE void selectEvent(const QString &eventKey);
     Q_INVOKABLE void clearSelectedEvent();
     Q_INVOKABLE int agendaRowForDate(const QString &isoDate) const;
+    Q_INVOKABLE int monthWeekRowForDate(const QString &isoDate) const;
+    Q_INVOKABLE QString monthWeekDateKey(int row, int col) const;
+    Q_INVOKABLE QString weekColumnDateKey(int col) const;
+    Q_INVOKABLE void onMonthScrollChanged(const QString &centerDateIso);
+    Q_INVOKABLE QString formatMinutes(int minutes) const;
 
     Q_INVOKABLE void createEvent(const QVariantMap &input);
     Q_INVOKABLE void updateEvent(const QVariantMap &input);
+    Q_INVOKABLE void rescheduleEvent(
+        const QString &eventKey,
+        const QString &targetDateKey,
+        int targetStartMinutes,
+        bool preserveTime);
+    Q_INVOKABLE void resizeEvent(const QString &eventKey, int newStartMinutes, int newEndMinutes);
     Q_INVOKABLE void deleteEvent(const QString &calendarSlug, const QString &eventId);
 
     Q_INVOKABLE void search(const QString &query);
@@ -120,6 +135,8 @@ public:
 
 signals:
     void activeDateChanged();
+    void headerTitleChanged();
+    void scrollMonthToDateRequested(const QString &isoDate);
     void viewModeChanged();
     void sidebarVisibleChanged();
     void selectedEventChanged();
@@ -133,12 +150,14 @@ signals:
 
 private:
     void loadSnapshotAndEvents();
+    void loadEventsForRange(const QDate &centerDate);
     void loadEventsForCurrentRange();
     void rebuildViews();
     void updateFileWatcher();
     QStringList visibleSlugs() const;
     bool weekStartsMonday() const { return m_firstDayOfWeek != QStringLiteral("sunday"); }
     void setError(const QString &msg);
+    void persistEventChange(const EventItem &ev);
 
     RencalBridge *m_bridge = nullptr;
     QThreadPool m_pool;
@@ -146,6 +165,7 @@ private:
     QTimer m_watchDebounce;
 
     QDate m_activeDate = QDate::currentDate();
+    QDate m_visibleMonthDate = QDate::currentDate();
     QDate m_loadedStart;
     QDate m_loadedEnd;
     int m_viewMode = MonthView;
@@ -173,6 +193,7 @@ private:
 
     AgendaModel m_agendaModel;
     MonthGridModel m_monthModel;
+    MonthWeekModel m_monthWeekModel;
     WeekModel m_weekModel;
     CalendarListModel m_calendarListModel;
     SearchModel m_searchModel;

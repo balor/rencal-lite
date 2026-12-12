@@ -215,6 +215,112 @@ private slots:
         backend.waitForIdle();
     }
 
+    void backendReschedulesAndResizesEvents() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg);
+        backend.waitForIdle();
+        backend.createLocalCalendar("Work", "#039be5");
+        QTRY_COMPARE(backend.calendarCount(), 1);
+        backend.waitForIdle();
+
+        const QDate today = QDate::currentDate();
+        const QString todayIso = today.toString(Qt::ISODate);
+        const QString tomorrowIso = today.addDays(1).toString(Qt::ISODate);
+        const QString dayAfterIso = today.addDays(2).toString(Qt::ISODate);
+
+        backend.createEvent(QVariantMap{
+            {"calendarSlug", "work"},
+            {"summary", "Design Review"},
+            {"isAllDay", false},
+            {"startDate", todayIso},
+            {"endDate", todayIso},
+            {"startMinutes", 9 * 60},
+            {"endMinutes", 10 * 60},
+        });
+        QTRY_COMPARE(backend.totalEventsLoaded(), 1);
+        backend.waitForIdle();
+
+        backend.search("Design Review");
+        auto *searchModel = qobject_cast<QAbstractItemModel *>(backend.searchModel());
+        QVERIFY(searchModel);
+        QTRY_COMPARE(searchModel->rowCount(), 1);
+        const QString evKey = searchModel->data(searchModel->index(0, 0), SearchModel::EventKeyRole).toString();
+        backend.selectEvent(evKey);
+
+        // Week-view style reschedule: move to tomorrow 14:15 (preserving 60m duration).
+        backend.rescheduleEvent(evKey, tomorrowIso, 14 * 60 + 15, false);
+        QCOMPARE(backend.selectedEvent().value("startDate").toString(), tomorrowIso);
+        QCOMPARE(backend.selectedEvent().value("startMinutes").toInt(), 14 * 60 + 15);
+        QCOMPARE(backend.selectedEvent().value("endMinutes").toInt(), 15 * 60 + 15);
+        backend.waitForIdle();
+
+        // Reload from disk to confirm persistence.
+        backend.reload();
+        backend.waitForIdle();
+        QTRY_COMPARE(backend.totalEventsLoaded(), 1);
+        QCOMPARE(backend.selectedEvent().value("startDate").toString(), tomorrowIso);
+        QCOMPARE(backend.selectedEvent().value("startMinutes").toInt(), 14 * 60 + 15);
+
+        // Month-view style reschedule (preserveTime = true): move to dayAfter, keep 14:15-15:15.
+        backend.rescheduleEvent(evKey, dayAfterIso, 0, true);
+        QCOMPARE(backend.selectedEvent().value("startDate").toString(), dayAfterIso);
+        QCOMPARE(backend.selectedEvent().value("startMinutes").toInt(), 14 * 60 + 15);
+        QCOMPARE(backend.selectedEvent().value("endMinutes").toInt(), 15 * 60 + 15);
+        backend.waitForIdle();
+
+        // Resize top + bottom edges to 13:30 - 16:00.
+        backend.resizeEvent(evKey, 13 * 60 + 30, 16 * 60);
+        QCOMPARE(backend.selectedEvent().value("startMinutes").toInt(), 13 * 60 + 30);
+        QCOMPARE(backend.selectedEvent().value("endMinutes").toInt(), 16 * 60);
+        backend.waitForIdle();
+
+        // Minimum 15-min duration clamp.
+        backend.resizeEvent(evKey, 15 * 60, 15 * 60 + 5);
+        QCOMPARE(backend.selectedEvent().value("startMinutes").toInt(), 15 * 60);
+        QCOMPARE(backend.selectedEvent().value("endMinutes").toInt(), 15 * 60 + 15);
+        backend.waitForIdle();
+    }
+
+    void monthWeekModelInfiniteScrollAndHeader() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg);
+        backend.waitForIdle();
+
+        auto *mwModel = qobject_cast<QAbstractItemModel *>(backend.monthWeekModel());
+        QVERIFY(mwModel);
+        QCOMPARE(mwModel->rowCount(), MonthWeekModel::kTotalWeeks);
+
+        const QDate today = QDate::currentDate();
+        const QString todayIso = today.toString(Qt::ISODate);
+        const int row = backend.monthWeekRowForDate(todayIso);
+        QVERIFY(row >= 0 && row < MonthWeekModel::kTotalWeeks);
+
+        bool foundTodayInRow = false;
+        for (int col = 0; col < 7; ++col) {
+            if (backend.monthWeekDateKey(row, col) == todayIso)
+                foundTodayInRow = true;
+        }
+        QVERIFY(foundTodayInRow);
+
+        QSignalSpy resetSpy(mwModel, &QAbstractItemModel::modelReset);
+        backend.onMonthScrollChanged("2027-02-15");
+        backend.waitForIdle();
+        QVERIFY(backend.headerTitle().contains("2027"));
+        QCOMPARE(resetSpy.count(), 0);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

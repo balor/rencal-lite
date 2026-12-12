@@ -7,6 +7,7 @@ Item {
 
     signal eventClicked(string eventKey)
     signal slotDoubleClicked(string dateKey, int startMinutes)
+    signal createRangeSelected(string dateKey, int startMinutes, int endMinutes)
 
     readonly property int hourHeight: 56
     readonly property int gutterWidth: 52
@@ -18,6 +19,79 @@ Item {
     readonly property int currentMinutes: {
         const now = new Date()
         return now.getHours() * 60 + now.getMinutes()
+    }
+
+    // Active drag state: "" | "move" | "resize-top" | "resize-bottom" | "create"
+    property string dragKind: ""
+    property string dragEventKey: ""
+    property string dragSummary: ""
+    property string dragColor: ""
+    property int dragGrabOffsetMins: 0
+    property int dragDurationMins: 60
+    property int dragOrigStartMins: 0
+    property int dragOrigEndMins: 0
+    property int dragTargetCol: -1
+    property string dragTargetDateKey: ""
+    property int dragPreviewStartMins: 0
+    property int dragPreviewEndMins: 0
+    property int dragAnchorMins: 0
+    property real dragPointerViewY: -1
+
+    function cancelDrag() {
+        dragKind = ""
+        dragEventKey = ""
+        dragTargetCol = -1
+        dragPointerViewY = -1
+        autoScrollTimer.stop()
+    }
+
+    function snap15(mins) {
+        return Math.round(mins / 15) * 15
+    }
+
+    function yToMinutes(y) {
+        return Math.max(0, Math.min(24 * 60, (y / hourHeight) * 60))
+    }
+
+    function colDateKey(colIdx) {
+        return backend.weekColumnDateKey(colIdx)
+    }
+
+    function updateAutoScroll(viewY) {
+        dragPointerViewY = viewY
+        if (dragKind === "") {
+            autoScrollTimer.stop()
+            return
+        }
+        const edge = 44
+        if (viewY < edge || viewY > timeFlick.height - edge) {
+            if (!autoScrollTimer.running) autoScrollTimer.start()
+        } else {
+            autoScrollTimer.stop()
+        }
+    }
+
+    Timer {
+        id: autoScrollTimer
+        interval: 16
+        repeat: true
+        onTriggered: {
+            if (root.dragKind === "") { stop(); return }
+            const edge = 44
+            let delta = 0
+            if (root.dragPointerViewY < edge) delta = -10
+            else if (root.dragPointerViewY > timeFlick.height - edge) delta = 10
+            if (delta !== 0) {
+                const maxY = Math.max(0, timeFlick.contentHeight - timeFlick.height)
+                timeFlick.contentY = Math.max(0, Math.min(maxY, timeFlick.contentY + delta))
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.dragKind !== ""
+        onActivated: root.cancelDrag()
     }
 
     function contrastingOn(c) {
@@ -42,6 +116,7 @@ Item {
         anchors.fill: parent
         spacing: 0
 
+        // Day headers + All-day strip
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: headerCol.implicitHeight + 1
@@ -181,6 +256,7 @@ Item {
             }
         }
 
+        // Scrollable 24-hour time grid
         Flickable {
             id: timeFlick
             objectName: "weekTimeGrid"
@@ -190,10 +266,12 @@ Item {
             contentWidth: width
             contentHeight: 24 * root.hourHeight
             boundsBehavior: Flickable.StopAtBounds
+            interactive: root.dragKind === ""
 
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             Item {
+                id: gridContent
                 width: timeFlick.width
                 height: 24 * root.hourHeight
 
@@ -227,132 +305,350 @@ Item {
                     }
                 }
 
-                RowLayout {
+                // Columns container (used as coordinate anchor for cross-column drag)
+                Item {
+                    id: columnsArea
                     x: root.gutterWidth
                     y: 0
                     width: parent.width - root.gutterWidth
                     height: parent.height
-                    spacing: 0
 
-                    Repeater {
-                        model: backend.weekModel
-                        delegate: Rectangle {
-                            id: dayCol
-                            required property string dateKey
-                            required property bool isToday
-                            required property bool isWeekend
-                            required property var timedEvents
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 0
 
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            color: isWeekend ? root.weekendBg : "transparent"
+                        Repeater {
+                            id: dayColsRepeater
+                            model: backend.weekModel
+                            delegate: Rectangle {
+                                id: dayCol
+                                required property int index
+                                required property string dateKey
+                                required property bool isToday
+                                required property bool isWeekend
+                                required property var timedEvents
 
-                            Rectangle {
-                                width: 1
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                color: root.borderColor
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onDoubleClicked: function(mouse) {
-                                    const mins = Math.floor((mouse.y / root.hourHeight) * 60 / 30) * 30
-                                    root.slotDoubleClicked(dayCol.dateKey, Math.max(0, Math.min(23 * 60, mins)))
-                                }
-                            }
-
-                            Repeater {
-                                model: dayCol.timedEvents
-                                delegate: Rectangle {
-                                    id: block
-                                    required property var modelData
-                                    readonly property bool isSel: backend.selectedEventKey === modelData.key
-                                    readonly property int colCount: Math.max(1, modelData.colCount)
-                                    readonly property real colW: (dayCol.width - 4) / colCount
-
-                                    x: 2 + modelData.col * colW
-                                    y: (modelData.startMinutes / 60.0) * root.hourHeight
-                                    width: Math.max(24, colW - 2)
-                                    height: Math.max(22, ((modelData.endMinutes - modelData.startMinutes) / 60.0) * root.hourHeight - 2)
-                                    clip: true
-                                    radius: Math.min(4, theme.radius)
-                                    color: Qt.alpha(modelData.color || theme.accent, blockHover.hovered || isSel ? 0.36 : 0.24)
-                                    border.width: 1
-                                    border.color: isSel
-                                        ? (modelData.color || theme.accent)
-                                        : Qt.alpha(modelData.color || theme.accent, 0.55)
-
-                                    Rectangle {
-                                        width: 3
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        radius: 1
-                                        color: block.modelData.color || theme.accent
-                                    }
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 7
-                                        anchors.rightMargin: 4
-                                        anchors.topMargin: 2
-                                        anchors.bottomMargin: 2
-                                        spacing: 0
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: block.modelData.summary
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
-                                            color: theme.foreground
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            visible: block.height >= 34
-                                            Layout.fillWidth: true
-                                            text: block.modelData.timeLabel + (block.modelData.location !== "" ? (" · " + block.modelData.location) : "")
-                                            font.pixelSize: 10
-                                            color: root.mutedColor
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Item { Layout.fillHeight: true }
-                                    }
-
-                                    HoverHandler { id: blockHover }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: function(mouse) {
-                                            mouse.accepted = true
-                                            root.eventClicked(block.modelData.key)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                visible: dayCol.isToday
-                                x: 0
-                                y: (root.currentMinutes / 60.0) * root.hourHeight
-                                width: parent.width
-                                height: 2
-                                color: root.brandColor
-                                z: 10
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                color: isWeekend ? root.weekendBg : "transparent"
 
                                 Rectangle {
-                                    width: 8
-                                    height: 8
-                                    radius: 4
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    x: -4
-                                    color: parent.color
+                                    width: 1
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    color: root.borderColor
+                                }
+
+                                // Drag-to-create on empty column space + double-click to create
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton
+                                    preventStealing: true
+
+                                    property real pressY: 0
+                                    property bool dragActive: false
+
+                                    onPressed: function(mouse) {
+                                        pressY = mouse.y
+                                        dragActive = false
+                                        const m = Math.floor(root.yToMinutes(mouse.y) / 15) * 15
+                                        root.dragAnchorMins = Math.max(0, Math.min(23 * 60 + 45, m))
+                                    }
+
+                                    onPositionChanged: function(mouse) {
+                                        if (!(mouse.buttons & Qt.LeftButton)) return
+                                        if (!dragActive && Math.abs(mouse.y - pressY) < 6) return
+                                        if (!dragActive) {
+                                            dragActive = true
+                                            root.dragKind = "create"
+                                            root.dragTargetCol = dayCol.index
+                                            root.dragTargetDateKey = dayCol.dateKey
+                                            root.dragColor = backend.defaultCalendarColor
+                                            root.dragSummary = qsTr("New event")
+                                        }
+                                        const curMins = root.snap15(root.yToMinutes(mouse.y))
+                                        if (curMins >= root.dragAnchorMins) {
+                                            root.dragPreviewStartMins = root.dragAnchorMins
+                                            root.dragPreviewEndMins = Math.max(root.dragAnchorMins + 15, Math.min(24 * 60, curMins))
+                                        } else {
+                                            root.dragPreviewStartMins = Math.max(0, curMins)
+                                            root.dragPreviewEndMins = Math.min(24 * 60, root.dragAnchorMins + 15)
+                                        }
+                                        const ptInFlick = dayCol.mapToItem(timeFlick, mouse.x, mouse.y)
+                                        root.updateAutoScroll(ptInFlick.y)
+                                    }
+
+                                    onReleased: {
+                                        if (dragActive && root.dragKind === "create") {
+                                            const dKey = root.dragTargetDateKey
+                                            const sMin = root.dragPreviewStartMins
+                                            const eMin = root.dragPreviewEndMins
+                                            root.cancelDrag()
+                                            root.createRangeSelected(dKey, sMin, eMin)
+                                        }
+                                        dragActive = false
+                                    }
+
+                                    onCanceled: {
+                                        if (dragActive) root.cancelDrag()
+                                        dragActive = false
+                                    }
+
+                                    onDoubleClicked: function(mouse) {
+                                        if (dragActive) return
+                                        const mins = Math.floor((mouse.y / root.hourHeight) * 60 / 30) * 30
+                                        root.slotDoubleClicked(dayCol.dateKey, Math.max(0, Math.min(23 * 60, mins)))
+                                    }
+                                }
+
+                                // Timed events (supports click, drag-to-reschedule, and top/bottom edge resize)
+                                Repeater {
+                                    model: dayCol.timedEvents
+                                    delegate: Rectangle {
+                                        id: block
+                                        required property var modelData
+                                        readonly property bool isSel: backend.selectedEventKey === modelData.key
+                                        readonly property bool isBeingMoved: root.dragKind === "move" && root.dragEventKey === modelData.key
+                                        readonly property bool isBeingResized: (root.dragKind === "resize-top" || root.dragKind === "resize-bottom") && root.dragEventKey === modelData.key
+                                        readonly property bool canEdit: !modelData.readOnly
+                                        readonly property int colCount: Math.max(1, modelData.colCount)
+                                        readonly property real colW: (dayCol.width - 4) / colCount
+
+                                        x: 2 + modelData.col * colW
+                                        y: (modelData.startMinutes / 60.0) * root.hourHeight
+                                        width: Math.max(24, colW - 2)
+                                        height: Math.max(22, ((modelData.endMinutes - modelData.startMinutes) / 60.0) * root.hourHeight - 2)
+                                        clip: true
+                                        opacity: isBeingResized ? 0.15 : (isBeingMoved ? 0.35 : 1.0)
+                                        radius: Math.min(4, theme.radius)
+                                        color: Qt.alpha(modelData.color || theme.accent, blockMouse.containsMouse || isSel ? 0.36 : 0.24)
+                                        border.width: 1
+                                        border.color: isSel
+                                            ? (modelData.color || theme.accent)
+                                            : Qt.alpha(modelData.color || theme.accent, 0.55)
+
+                                        Rectangle {
+                                            width: 3
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            radius: 1
+                                            color: block.modelData.color || theme.accent
+                                        }
+
+                                        ColumnLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 7
+                                            anchors.rightMargin: 4
+                                            anchors.topMargin: 2
+                                            anchors.bottomMargin: 2
+                                            spacing: 0
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: block.modelData.summary
+                                                font.pixelSize: 11
+                                                font.weight: Font.Medium
+                                                color: theme.foreground
+                                                maximumLineCount: 1
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                visible: block.height >= 34
+                                                Layout.fillWidth: true
+                                                text: block.modelData.timeLabel + (block.modelData.location !== "" ? (" · " + block.modelData.location) : "")
+                                                font.pixelSize: 10
+                                                color: root.mutedColor
+                                                maximumLineCount: 1
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Item { Layout.fillHeight: true }
+                                        }
+
+                                        MouseArea {
+                                            id: blockMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            acceptedButtons: Qt.LeftButton
+                                            preventStealing: true
+
+                                            property real pressX: 0
+                                            property real pressY: 0
+                                            property string pendingMode: ""
+                                            property bool activated: false
+
+                                            function edgeForY(localY) {
+                                                if (!block.canEdit) return ""
+                                                if (localY >= block.height - 6) return "resize-bottom"
+                                                if (block.height >= 26 && localY <= 6) return "resize-top"
+                                                return ""
+                                            }
+
+                                            cursorShape: {
+                                                if (!block.canEdit) return Qt.PointingHandCursor
+                                                if (activated && pendingMode === "move") return Qt.ClosedHandCursor
+                                                if (edgeForY(mouseY) !== "" || (activated && pendingMode !== "move"))
+                                                    return Qt.SizeVerCursor
+                                                return Qt.PointingHandCursor
+                                            }
+
+                                            onPressed: function(mouse) {
+                                                mouse.accepted = true
+                                                pressX = mouse.x
+                                                pressY = mouse.y
+                                                activated = false
+                                                if (!block.canEdit) {
+                                                    pendingMode = ""
+                                                    return
+                                                }
+                                                const edge = edgeForY(mouse.y)
+                                                pendingMode = edge !== "" ? edge : "move"
+                                            }
+
+                                            onPositionChanged: function(mouse) {
+                                                if (!(mouse.buttons & Qt.LeftButton) || pendingMode === "") return
+                                                if (!activated && Math.hypot(mouse.x - pressX, mouse.y - pressY) < 5)
+                                                    return
+
+                                                const ptInCols = block.mapToItem(columnsArea, mouse.x, mouse.y)
+                                                const ptInFlick = block.mapToItem(timeFlick, mouse.x, mouse.y)
+
+                                                if (!activated) {
+                                                    activated = true
+                                                    root.dragKind = pendingMode
+                                                    root.dragEventKey = block.modelData.key
+                                                    root.dragSummary = block.modelData.summary
+                                                    root.dragColor = block.modelData.color || theme.accent
+                                                    root.dragOrigStartMins = block.modelData.startMinutes
+                                                    root.dragOrigEndMins = block.modelData.endMinutes
+                                                    root.dragDurationMins = Math.max(15, block.modelData.endMinutes - block.modelData.startMinutes)
+                                                    root.dragGrabOffsetMins = Math.max(0, root.yToMinutes(pressY))
+                                                    root.dragTargetCol = dayCol.index
+                                                    root.dragTargetDateKey = dayCol.dateKey
+                                                }
+
+                                                if (pendingMode === "move") {
+                                                    const cols = Math.max(1, dayColsRepeater.count)
+                                                    const colW = columnsArea.width / cols
+                                                    const colIdx = Math.max(0, Math.min(cols - 1, Math.floor(ptInCols.x / colW)))
+                                                    const startM = root.snap15(root.yToMinutes(ptInCols.y) - root.dragGrabOffsetMins)
+                                                    const clampedStart = Math.max(0, Math.min(24 * 60 - 15, startM))
+                                                    root.dragTargetCol = colIdx
+                                                    root.dragTargetDateKey = root.colDateKey(colIdx)
+                                                    root.dragPreviewStartMins = clampedStart
+                                                    root.dragPreviewEndMins = Math.min(24 * 60, clampedStart + root.dragDurationMins)
+                                                } else if (pendingMode === "resize-bottom") {
+                                                    const endM = root.snap15(root.yToMinutes(ptInCols.y))
+                                                    root.dragPreviewStartMins = root.dragOrigStartMins
+                                                    root.dragPreviewEndMins = Math.max(root.dragOrigStartMins + 15, Math.min(24 * 60, endM))
+                                                } else if (pendingMode === "resize-top") {
+                                                    const startM = root.snap15(root.yToMinutes(ptInCols.y))
+                                                    root.dragPreviewStartMins = Math.max(0, Math.min(root.dragOrigEndMins - 15, startM))
+                                                    root.dragPreviewEndMins = root.dragOrigEndMins
+                                                }
+
+                                                root.updateAutoScroll(ptInFlick.y)
+                                            }
+
+                                            onReleased: {
+                                                if (!activated) {
+                                                    pendingMode = ""
+                                                    root.eventClicked(block.modelData.key)
+                                                    return
+                                                }
+                                                const kind = root.dragKind
+                                                const key = root.dragEventKey
+                                                const dKey = root.dragTargetDateKey
+                                                const sMin = root.dragPreviewStartMins
+                                                const eMin = root.dragPreviewEndMins
+                                                root.cancelDrag()
+                                                activated = false
+                                                pendingMode = ""
+
+                                                if (kind === "move" && dKey !== "")
+                                                    backend.rescheduleEvent(key, dKey, sMin, false)
+                                                else if (kind === "resize-top" || kind === "resize-bottom")
+                                                    backend.resizeEvent(key, sMin, eMin)
+                                            }
+
+                                            onCanceled: {
+                                                if (activated) root.cancelDrag()
+                                                activated = false
+                                                pendingMode = ""
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Current time indicator line
+                                Rectangle {
+                                    visible: dayCol.isToday
+                                    x: 0
+                                    y: (root.currentMinutes / 60.0) * root.hourHeight
+                                    width: parent.width
+                                    height: 2
+                                    color: root.brandColor
+                                    z: 10
+
+                                    Rectangle {
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        x: -4
+                                        color: parent.color
+                                    }
                                 }
                             }
+                        }
+                    }
+
+                    // Live snapped preview overlay for drag-to-reschedule, resize, and drag-to-create
+                    Rectangle {
+                        id: dragPreview
+                        visible: root.dragKind !== "" && root.dragTargetCol >= 0 && dayColsRepeater.count > 0
+                        z: 20
+                        readonly property real colW: columnsArea.width / Math.max(1, dayColsRepeater.count)
+                        x: root.dragTargetCol * colW + 2
+                        y: (root.dragPreviewStartMins / 60.0) * root.hourHeight
+                        width: Math.max(24, colW - 4)
+                        height: Math.max(22, ((root.dragPreviewEndMins - root.dragPreviewStartMins) / 60.0) * root.hourHeight - 2)
+                        radius: Math.min(4, theme.radius)
+                        color: Qt.alpha(root.dragColor || theme.accent, root.dragKind === "create" ? 0.30 : 0.42)
+                        border.width: 2
+                        border.color: root.dragColor || theme.accent
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 4
+                            anchors.topMargin: 2
+                            spacing: 0
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.dragSummary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: theme.foreground
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                visible: dragPreview.height >= 32
+                                Layout.fillWidth: true
+                                text: backend.formatMinutes(root.dragPreviewStartMins) + " – " + backend.formatMinutes(root.dragPreviewEndMins)
+                                font.pixelSize: 10
+                                color: theme.foreground
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
+                            }
+
+                            Item { Layout.fillHeight: true }
                         }
                     }
                 }

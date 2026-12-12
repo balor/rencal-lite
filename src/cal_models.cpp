@@ -109,6 +109,7 @@ QVariantList layoutTimedEventsForDay(const QVector<const EventItem *> &dayTimed,
             {"endTimeLabel", b.ev->endTimeLabel},
             {"location", b.ev->location},
             {"color", b.ev->color},
+            {"readOnly", b.ev->readOnly},
             {"startMinutes", b.startMin},
             {"endMinutes", b.endMin},
             {"col", b.col},
@@ -361,6 +362,152 @@ void MonthGridModel::updateSelection(const QDate &selectedDate) {
     }
 }
 
+// --- MonthWeekModel ---
+
+MonthWeekModel::MonthWeekModel(QObject *parent) : QAbstractListModel(parent) {
+    setAnchorAndConfig(QDate::currentDate(), true);
+}
+
+int MonthWeekModel::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : kTotalWeeks;
+}
+
+QDate MonthWeekModel::weekStartForRow(int row) const {
+    return m_trackStart.addDays(static_cast<qint64>(row) * 7);
+}
+
+int MonthWeekModel::rowForDate(const QDate &date) const {
+    if (!date.isValid() || !m_trackStart.isValid())
+        return kCenterWeek;
+    const qint64 days = m_trackStart.daysTo(date);
+    const int row = static_cast<int>(days >= 0 ? (days / 7) : ((days - 6) / 7));
+    return std::clamp(row, 0, kTotalWeeks - 1);
+}
+
+void MonthWeekModel::setAnchorAndConfig(const QDate &anchorDate, bool weekStartsMonday) {
+    const QDate anchor = anchorDate.isValid() ? anchorDate : QDate::currentDate();
+    const QDate anchorWeekStart = startOfGridWeek(anchor, weekStartsMonday);
+    const QDate nextTrackStart = anchorWeekStart.addDays(-static_cast<qint64>(kCenterWeek) * 7);
+    const bool trackChanged = (nextTrackStart != m_trackStart || weekStartsMonday != m_weekStartsMonday);
+    m_weekStartsMonday = weekStartsMonday;
+    m_trackStart = nextTrackStart;
+    if (trackChanged && kTotalWeeks > 0)
+        emit dataChanged(index(0), index(kTotalWeeks - 1));
+}
+
+void MonthWeekModel::setEvents(const QVector<EventItem> &events) {
+    QHash<QDate, QVector<EventItem>> byDay;
+    for (const EventItem &ev : events) {
+        if (!ev.startDate.isValid())
+            continue;
+        const QDate end = ev.endDate.isValid() ? ev.endDate : ev.startDate;
+        // Guard against corrupt multi-century dates.
+        const QDate clampedEnd = std::min(end, ev.startDate.addDays(366));
+        for (QDate d = ev.startDate; d <= clampedEnd; d = d.addDays(1))
+            byDay[d].push_back(ev);
+    }
+    for (auto it = byDay.begin(); it != byDay.end(); ++it) {
+        auto &list = it.value();
+        std::sort(list.begin(), list.end(), [](const EventItem &a, const EventItem &b) {
+            if (a.isAllDay != b.isAllDay) return a.isAllDay > b.isAllDay;
+            if (a.startMinutes != b.startMinutes) return a.startMinutes < b.startMinutes;
+            return a.summary.compare(b.summary, Qt::CaseInsensitive) < 0;
+        });
+    }
+    m_eventsByDay = std::move(byDay);
+    emit dataChanged(index(0), index(kTotalWeeks - 1), {DaysRole});
+}
+
+void MonthWeekModel::setSelectedDate(const QDate &selectedDate) {
+    if (!selectedDate.isValid() || selectedDate == m_selectedDate)
+        return;
+    const int oldRow = rowForDate(m_selectedDate);
+    const int newRow = rowForDate(selectedDate);
+    m_selectedDate = selectedDate;
+    emit dataChanged(index(oldRow), index(oldRow), {DaysRole});
+    if (newRow != oldRow)
+        emit dataChanged(index(newRow), index(newRow), {DaysRole});
+}
+
+void MonthWeekModel::setFocusedMonth(int year, int month) {
+    if (year == m_focusedYear && month == m_focusedMonth)
+        return;
+    m_focusedYear = year;
+    m_focusedMonth = month;
+    // Refresh visible range around focused month without resetting ListView scroll.
+    const QDate first(year, month, 1);
+    const int r0 = std::max(0, rowForDate(first) - 6);
+    const int r1 = std::min(kTotalWeeks - 1, rowForDate(first) + 12);
+    emit dataChanged(index(r0), index(r1), {DaysRole});
+}
+
+QVariant MonthWeekModel::data(const QModelIndex &idx, int role) const {
+    if (!idx.isValid() || idx.row() < 0 || idx.row() >= kTotalWeeks)
+        return {};
+    const QDate weekStart = weekStartForRow(idx.row());
+
+    switch (role) {
+    case WeekStartDateKeyRole:
+        return weekStart.toString(Qt::ISODate);
+    case MonthStartColRole: {
+        for (int c = 0; c < 7; ++c) {
+            if (weekStart.addDays(c).day() == 1)
+                return c;
+        }
+        return -1;
+    }
+    case DominantMonthRole:
+        return weekStart.addDays(3).month();
+    case DominantYearRole:
+        return weekStart.addDays(3).year();
+    case DaysRole: {
+        const QDate today = QDate::currentDate();
+        const QLocale loc;
+        QVariantList days;
+        days.reserve(7);
+        for (int c = 0; c < 7; ++c) {
+            const QDate d = weekStart.addDays(c);
+            QVariantList allEvents;
+            if (auto it = m_eventsByDay.constFind(d); it != m_eventsByDay.constEnd()) {
+                allEvents.reserve(it.value().size());
+                for (const EventItem &ev : it.value()) {
+                    allEvents.append(QVariantMap{
+                        {"key", ev.key},
+                        {"summary", cleanSingleLine(ev.summary)},
+                        {"timeLabel", ev.isAllDay ? QString() : ev.startTimeLabel},
+                        {"color", ev.color},
+                        {"isAllDay", ev.isAllDay},
+                        {"readOnly", ev.readOnly},
+                    });
+                }
+            }
+            days.append(QVariantMap{
+                {"dateKey", d.toString(Qt::ISODate)},
+                {"dayNumber", d.day()},
+                {"monthLabel", d.day() == 1 ? loc.monthName(d.month(), QLocale::ShortFormat) : QString()},
+                {"isFocusedMonth", d.month() == m_focusedMonth && d.year() == m_focusedYear},
+                {"isToday", d == today},
+                {"isSelected", d == m_selectedDate},
+                {"isWeekend", d.dayOfWeek() == 6 || d.dayOfWeek() == 7},
+                {"allEvents", allEvents},
+            });
+        }
+        return days;
+    }
+    }
+    return {};
+}
+
+QHash<int, QByteArray> MonthWeekModel::roleNames() const {
+    return {
+        {WeekStartDateKeyRole, "weekStartDateKey"},
+        {DaysRole, "days"},
+        {MonthStartColRole, "monthStartCol"},
+        {DominantMonthRole, "dominantMonth"},
+        {DominantYearRole, "dominantYear"},
+    };
+}
+
 // --- WeekModel ---
 
 int WeekModel::rowCount(const QModelIndex &parent) const {
@@ -436,6 +583,7 @@ void WeekModel::rebuild(
                     {"key", ev.key},
                     {"summary", cleanSingleLine(ev.summary)},
                     {"color", ev.color},
+                    {"readOnly", ev.readOnly},
                 });
             } else {
                 timed.push_back(&ev);

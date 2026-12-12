@@ -37,14 +37,18 @@ Dialog {
         open()
     }
 
-    function openForCreate(dateKey, startMinutes, isAllDay) {
+    function openForCreate(dateKey, startMinutes, isAllDay, endDateKey, endMinutes) {
         const cals = backend.writableCalendars
         let defaultSlug = cals.length > 0 ? cals[0].slug : ""
         for (let i = 0; i < cals.length; ++i) {
             if (cals[i].isDefault) { defaultSlug = cals[i].slug; break }
         }
         const sMin = startMinutes >= 0 ? startMinutes : 9 * 60
-        const eMin = Math.min(23 * 60 + 30, sMin + 60)
+        const eMin = (endMinutes !== undefined && endMinutes > sMin)
+            ? Math.min(24 * 60, endMinutes)
+            : Math.min(23 * 60 + 30, sMin + 60)
+        const sDate = dateKey || backend.activeDateKey
+        const eDate = (endDateKey && endDateKey !== "") ? endDateKey : sDate
         currentEvent = {
             id: "",
             calendarSlug: defaultSlug,
@@ -53,8 +57,8 @@ Dialog {
             location: "",
             url: "",
             isAllDay: !!isAllDay,
-            startDate: dateKey || backend.activeDateKey,
-            endDate: dateKey || backend.activeDateKey,
+            startDate: sDate,
+            endDate: eDate,
             startMinutes: sMin,
             endMinutes: eMin,
             readOnly: false

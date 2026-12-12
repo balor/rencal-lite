@@ -108,6 +108,46 @@ private:
     QVector<Cell> m_cells;
 };
 
+// Virtualized infinite-scroll Month View model: 520 week rows (~10 years) centered
+// on the anchor week. Updating events emits dataChanged instead of resetting the
+// model so ListView never loses scroll position while loading new months.
+class MonthWeekModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    static constexpr int kTotalWeeks = 520;
+    static constexpr int kCenterWeek = kTotalWeeks / 2;
+
+    enum Roles {
+        WeekStartDateKeyRole = Qt::UserRole + 1,
+        DaysRole,
+        MonthStartColRole,
+        DominantMonthRole,
+        DominantYearRole,
+    };
+
+    explicit MonthWeekModel(QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void setAnchorAndConfig(const QDate &anchorDate, bool weekStartsMonday);
+    void setEvents(const QVector<EventItem> &events);
+    void setSelectedDate(const QDate &selectedDate);
+    void setFocusedMonth(int year, int month);
+
+    int rowForDate(const QDate &date) const;
+    QDate weekStartForRow(int row) const;
+
+private:
+    QDate m_trackStart;
+    bool m_weekStartsMonday = true;
+    QDate m_selectedDate = QDate::currentDate();
+    int m_focusedYear = QDate::currentDate().year();
+    int m_focusedMonth = QDate::currentDate().month();
+    QHash<QDate, QVector<EventItem>> m_eventsByDay;
+};
+
 // Week (7 columns) or Day (1 column) model with C++-computed side-by-side overlap layout.
 class WeekModel : public QAbstractListModel {
     Q_OBJECT
@@ -135,6 +175,9 @@ public:
         bool weekStartsMonday,
         const QVector<EventItem> &events);
     void updateSelection(const QDate &selectedDate);
+    QString dateKeyForCol(int col) const {
+        return (col >= 0 && col < m_days.size()) ? m_days[col].dateKey : QString();
+    }
 
 private:
     struct DayCol {

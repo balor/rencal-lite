@@ -121,7 +121,34 @@ QString Backend::headerTitle() const {
     const QLocale loc;
     if (m_viewMode == DayView)
         return loc.toString(m_activeDate, QStringLiteral("dddd, MMMM d, yyyy"));
-    return loc.toString(m_activeDate, QStringLiteral("MMMM yyyy"));
+    const QDate ref = (m_viewMode == MonthView && m_visibleMonthDate.isValid()) ? m_visibleMonthDate : m_activeDate;
+    return loc.toString(ref, QStringLiteral("MMMM yyyy"));
+}
+
+QString Backend::defaultCalendarColor() const {
+    for (const CalendarInfo &c : m_calendars) {
+        if (!c.readOnly && c.slug == m_defaultCalendar)
+            return c.color;
+    }
+    for (const CalendarInfo &c : m_calendars) {
+        if (!c.readOnly)
+            return c.color;
+    }
+    return QStringLiteral("#7e9cd8");
+}
+
+QString Backend::formatMinutes(int minutes) const {
+    const int clamped = std::clamp(minutes, 0, 24 * 60);
+    const int h = (clamped / 60) % 24;
+    const int m = clamped % 60;
+    if (m_timeFormat == QStringLiteral("12h")) {
+        const QString suffix = h >= 12 ? QStringLiteral("PM") : QStringLiteral("AM");
+        const int h12 = (h % 12) == 0 ? 12 : (h % 12);
+        return m == 0
+            ? QStringLiteral("%1 %2").arg(h12).arg(suffix)
+            : QStringLiteral("%1:%2 %3").arg(h12).arg(m, 2, 10, QLatin1Char('0')).arg(suffix);
+    }
+    return QStringLiteral("%1:%2").arg(h, 2, 10, QLatin1Char('0')).arg(m, 2, 10, QLatin1Char('0'));
 }
 
 QVariantMap Backend::selectedEvent() const {
@@ -291,12 +318,17 @@ void Backend::loadSnapshotAndEvents() {
 }
 
 void Backend::loadEventsForCurrentRange() {
+    loadEventsForRange(m_viewMode == MonthView && m_visibleMonthDate.isValid() ? m_visibleMonthDate : m_activeDate);
+}
+
+void Backend::loadEventsForRange(const QDate &centerDate) {
     if (!m_bridge)
         return;
 
-    const QDate monthStart(m_activeDate.year(), m_activeDate.month(), 1);
-    const QDate rangeStart = monthStart.addMonths(-2);
-    const QDate rangeEnd = monthStart.addMonths(3);
+    const QDate anchor = centerDate.isValid() ? centerDate : m_activeDate;
+    const QDate monthStart(anchor.year(), anchor.month(), 1);
+    const QDate rangeStart = monthStart.addMonths(-3);
+    const QDate rangeEnd = monthStart.addMonths(4);
     const QStringList slugs = visibleSlugs();
     const quint64 gen = ++m_loadGeneration;
 
@@ -358,6 +390,10 @@ void Backend::loadEventsForCurrentRange() {
 void Backend::rebuildViews() {
     m_agendaModel.rebuild(m_events, m_loadedStart, m_loadedEnd);
     m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
+    m_monthWeekModel.setAnchorAndConfig(QDate::currentDate(), weekStartsMonday());
+    m_monthWeekModel.setSelectedDate(m_activeDate);
+    m_monthWeekModel.setFocusedMonth(m_visibleMonthDate.year(), m_visibleMonthDate.month());
+    m_monthWeekModel.setEvents(m_events);
     m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
 }
 
@@ -376,40 +412,71 @@ void Backend::updateFileWatcher() {
 }
 
 void Backend::goToday() {
-    selectDate(QDate::currentDate().toString(Qt::ISODate));
+    const QDate today = QDate::currentDate();
+    m_visibleMonthDate = today;
+    m_monthWeekModel.setFocusedMonth(today.year(), today.month());
+    selectDate(today.toString(Qt::ISODate));
+    emit headerTitleChanged();
+    emit scrollMonthToDateRequested(QDate(today.year(), today.month(), 1).toString(Qt::ISODate));
 }
 
 void Backend::navigatePrev() {
     QDate next = m_activeDate;
-    if (m_viewMode == MonthView) next = m_activeDate.addMonths(-1);
-    else if (m_viewMode == WeekView) next = m_activeDate.addDays(-7);
+    if (m_viewMode == MonthView) {
+        const QDate base = m_visibleMonthDate.isValid() ? m_visibleMonthDate : m_activeDate;
+        next = QDate(base.year(), base.month(), 1).addMonths(-1);
+        m_visibleMonthDate = next;
+        m_monthWeekModel.setFocusedMonth(next.year(), next.month());
+        selectDate(next.toString(Qt::ISODate));
+        emit headerTitleChanged();
+        emit scrollMonthToDateRequested(next.toString(Qt::ISODate));
+        return;
+    }
+    if (m_viewMode == WeekView) next = m_activeDate.addDays(-7);
     else next = m_activeDate.addDays(-1);
     selectDate(next.toString(Qt::ISODate));
 }
 
 void Backend::navigateNext() {
     QDate next = m_activeDate;
-    if (m_viewMode == MonthView) next = m_activeDate.addMonths(1);
-    else if (m_viewMode == WeekView) next = m_activeDate.addDays(7);
+    if (m_viewMode == MonthView) {
+        const QDate base = m_visibleMonthDate.isValid() ? m_visibleMonthDate : m_activeDate;
+        next = QDate(base.year(), base.month(), 1).addMonths(1);
+        m_visibleMonthDate = next;
+        m_monthWeekModel.setFocusedMonth(next.year(), next.month());
+        selectDate(next.toString(Qt::ISODate));
+        emit headerTitleChanged();
+        emit scrollMonthToDateRequested(next.toString(Qt::ISODate));
+        return;
+    }
+    if (m_viewMode == WeekView) next = m_activeDate.addDays(7);
     else next = m_activeDate.addDays(1);
     selectDate(next.toString(Qt::ISODate));
 }
 
 void Backend::selectDate(const QString &isoDate) {
     const QDate d = QDate::fromString(isoDate, Qt::ISODate);
-    if (!d.isValid() || d == m_activeDate)
+    if (!d.isValid())
         return;
 
+    const bool changed = (d != m_activeDate);
     const bool monthChanged = (d.year() != m_activeDate.year() || d.month() != m_activeDate.month());
     m_activeDate = d;
-    emit activeDateChanged();
+    if (monthChanged) {
+        m_visibleMonthDate = d;
+        m_monthWeekModel.setFocusedMonth(d.year(), d.month());
+    }
+    if (changed) {
+        emit activeDateChanged();
+        emit headerTitleChanged();
+    }
 
     const bool outsideLoaded = !m_loadedStart.isValid()
-        || d < m_loadedStart.addDays(21)
-        || d > m_loadedEnd.addDays(-21);
+        || d < m_loadedStart.addDays(28)
+        || d > m_loadedEnd.addDays(-28);
 
     if (outsideLoaded) {
-        loadEventsForCurrentRange();
+        loadEventsForRange(d);
         return;
     }
 
@@ -418,6 +485,7 @@ void Backend::selectDate(const QString &isoDate) {
     else
         m_monthModel.updateSelection(m_activeDate);
 
+    m_monthWeekModel.setSelectedDate(m_activeDate);
     m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
 }
 
@@ -427,7 +495,44 @@ void Backend::setViewMode(int mode) {
     m_viewMode = mode;
     emit viewModeChanged();
     emit activeDateChanged();
+    emit headerTitleChanged();
+    if (m_viewMode == MonthView) {
+        m_visibleMonthDate = m_activeDate;
+        m_monthWeekModel.setFocusedMonth(m_activeDate.year(), m_activeDate.month());
+        emit scrollMonthToDateRequested(QDate(m_activeDate.year(), m_activeDate.month(), 1).toString(Qt::ISODate));
+    }
     m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+}
+
+int Backend::monthWeekRowForDate(const QString &isoDate) const {
+    return m_monthWeekModel.rowForDate(QDate::fromString(isoDate, Qt::ISODate));
+}
+
+QString Backend::monthWeekDateKey(int row, int col) const {
+    if (col < 0 || col > 6)
+        return {};
+    const QDate start = m_monthWeekModel.weekStartForRow(row);
+    return start.isValid() ? start.addDays(col).toString(Qt::ISODate) : QString();
+}
+
+QString Backend::weekColumnDateKey(int col) const {
+    return m_weekModel.dateKeyForCol(col);
+}
+
+void Backend::onMonthScrollChanged(const QString &centerDateIso) {
+    const QDate d = QDate::fromString(centerDateIso, Qt::ISODate);
+    if (!d.isValid())
+        return;
+    if (d.year() != m_visibleMonthDate.year() || d.month() != m_visibleMonthDate.month()) {
+        m_visibleMonthDate = d;
+        m_monthWeekModel.setFocusedMonth(d.year(), d.month());
+        emit headerTitleChanged();
+    }
+    const bool nearEdge = !m_loadedStart.isValid()
+        || d < m_loadedStart.addDays(35)
+        || d > m_loadedEnd.addDays(-35);
+    if (nearEdge && !m_loading)
+        loadEventsForRange(d);
 }
 
 void Backend::toggleSidebar() {
@@ -516,6 +621,133 @@ void Backend::updateEvent(const QVariantMap &input) {
             loadEventsForCurrentRange();
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::persistEventChange(const EventItem &ev) {
+    if (!m_bridge)
+        return;
+    QJsonObject obj;
+    obj["id"] = ev.id;
+    obj["calendar_slug"] = ev.calendarSlug;
+    obj["summary"] = ev.summary;
+    obj["description"] = ev.description;
+    obj["location"] = ev.location;
+    obj["url"] = ev.url;
+    obj["is_all_day"] = ev.isAllDay;
+    obj["start_date"] = ev.startDateStr;
+    obj["end_date"] = ev.endDateStr;
+    obj["start_minutes"] = ev.startMinutes;
+    obj["end_minutes"] = ev.endMinutes;
+
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_update_event(m_bridge, payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                loadEventsForCurrentRange();
+                return;
+            }
+            setError({});
+            emit eventSaved();
+            // Refresh from caldir so recurring instance IDs and timestamps stay exact.
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::rescheduleEvent(
+    const QString &eventKey,
+    const QString &targetDateKey,
+    int targetStartMinutes,
+    bool preserveTime) {
+    const QDate targetDate = QDate::fromString(targetDateKey, Qt::ISODate);
+    if (!targetDate.isValid() || !m_eventByKey.contains(eventKey))
+        return;
+
+    EventItem ev = m_eventByKey.value(eventKey);
+    if (ev.readOnly)
+        return;
+
+    const qint64 spanDays = ev.startDate.isValid() && ev.endDate.isValid()
+        ? std::max<qint64>(0, ev.startDate.daysTo(ev.endDate))
+        : 0;
+
+    if (preserveTime || ev.isAllDay) {
+        if (targetDate == ev.startDate)
+            return;
+        ev.startDate = targetDate;
+        ev.endDate = targetDate.addDays(spanDays);
+    } else {
+        const int snappedStart = std::clamp(((targetStartMinutes + 7) / 15) * 15, 0, 23 * 60 + 45);
+        const int duration = std::max(15, (spanDays > 0 ? 60 : (ev.endMinutes - ev.startMinutes)));
+        const int rawEnd = snappedStart + duration;
+        if (targetDate == ev.startDate && snappedStart == ev.startMinutes && rawEnd == ev.endMinutes)
+            return;
+        ev.startDate = targetDate;
+        if (rawEnd <= 24 * 60) {
+            ev.endDate = targetDate;
+            ev.startMinutes = snappedStart;
+            ev.endMinutes = rawEnd;
+        } else {
+            ev.endDate = targetDate.addDays(rawEnd / (24 * 60));
+            ev.startMinutes = snappedStart;
+            ev.endMinutes = rawEnd % (24 * 60);
+        }
+        ev.startTimeLabel = formatMinutes(ev.startMinutes);
+        ev.endTimeLabel = formatMinutes(ev.endMinutes);
+    }
+    ev.startDateStr = ev.startDate.toString(Qt::ISODate);
+    ev.endDateStr = ev.endDate.toString(Qt::ISODate);
+
+    // Optimistic update so the event snaps into place immediately with zero latency.
+    m_eventByKey.insert(ev.key, ev);
+    for (EventItem &item : m_events) {
+        if (item.key == ev.key) {
+            item = ev;
+            break;
+        }
+    }
+    rebuildViews();
+    if (m_selectedEventKey == ev.key)
+        emit selectedEventChanged();
+
+    persistEventChange(ev);
+}
+
+void Backend::resizeEvent(const QString &eventKey, int newStartMinutes, int newEndMinutes) {
+    if (!m_eventByKey.contains(eventKey))
+        return;
+    EventItem ev = m_eventByKey.value(eventKey);
+    if (ev.readOnly || ev.isAllDay)
+        return;
+
+    const int s = std::clamp(((newStartMinutes + 7) / 15) * 15, 0, 23 * 60 + 45);
+    const int e = std::clamp(((newEndMinutes + 7) / 15) * 15, s + 15, 24 * 60);
+    if (s == ev.startMinutes && e == ev.endMinutes)
+        return;
+
+    ev.startMinutes = s;
+    ev.endMinutes = e;
+    ev.endDate = ev.startDate;
+    ev.endDateStr = ev.startDateStr;
+    ev.startTimeLabel = formatMinutes(ev.startMinutes);
+    ev.endTimeLabel = formatMinutes(ev.endMinutes);
+
+    // Optimistic update (<1ms).
+    m_eventByKey.insert(ev.key, ev);
+    for (EventItem &item : m_events) {
+        if (item.key == ev.key) {
+            item = ev;
+            break;
+        }
+    }
+    rebuildViews();
+    if (m_selectedEventKey == ev.key)
+        emit selectedEventChanged();
+
+    persistEventChange(ev);
 }
 
 void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
