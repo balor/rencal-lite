@@ -1,0 +1,734 @@
+#include "backend.h"
+
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+#include <QMetaObject>
+#include <QRunnable>
+#include <QSet>
+#include <QUrl>
+
+#include <algorithm>
+#include <functional>
+
+namespace {
+
+class FnTask : public QRunnable {
+public:
+    explicit FnTask(std::function<void()> fn) : m_fn(std::move(fn)) { setAutoDelete(true); }
+    void run() override { m_fn(); }
+
+private:
+    std::function<void()> m_fn;
+};
+
+QJsonObject parseBridgeJson(char *raw, QString *errorOut) {
+    if (!raw) {
+        if (errorOut) *errorOut = QStringLiteral("Bridge returned null response");
+        return {};
+    }
+    const QByteArray bytes(raw);
+    rencal_bridge_free_string(raw);
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid JSON from bridge: ") + err.errorString();
+        return {};
+    }
+    const QJsonObject obj = doc.object();
+    if (!obj.value("ok").toBool()) {
+        if (errorOut) *errorOut = obj.value("error").toString(QStringLiteral("Unknown bridge error"));
+        return {};
+    }
+    return obj;
+}
+
+QString defaultExtraProviderDir() {
+    // Allow finding bundled providers when run from build/ inside the rencal repo.
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        QDir(appDir).filePath(QStringLiteral("../../src-tauri/providers")),
+        QDir(appDir).filePath(QStringLiteral("../providers")),
+        QStringLiteral("/usr/lib/renCal/providers"),
+    };
+    for (const QString &dir : candidates) {
+        if (QDir(dir).exists())
+            return QDir(dir).canonicalPath();
+    }
+    return {};
+}
+
+} // namespace
+
+Backend::Backend(
+    const QString &caldirConfigPath,
+    const QString &rencalConfigPath,
+    const QString &extraProviderDir,
+    QObject *parent)
+    : QObject(parent) {
+    // One worker thread serializes bridge access while keeping the GUI thread completely unblocked.
+    m_pool.setMaxThreadCount(1);
+
+    const QByteArray caldirUtf8 = caldirConfigPath.toUtf8();
+    const QByteArray rencalUtf8 = rencalConfigPath.toUtf8();
+    const QString providerDir = extraProviderDir.isEmpty() ? defaultExtraProviderDir() : extraProviderDir;
+    const QByteArray provUtf8 = providerDir.toUtf8();
+
+    m_bridge = rencal_bridge_init(
+        caldirConfigPath.isEmpty() ? nullptr : caldirUtf8.constData(),
+        rencalConfigPath.isEmpty() ? nullptr : rencalUtf8.constData(),
+        providerDir.isEmpty() ? nullptr : provUtf8.constData());
+
+    m_watchDebounce.setSingleShot(true);
+    m_watchDebounce.setInterval(300);
+    connect(&m_watchDebounce, &QTimer::timeout, this, [this] {
+        if (!m_bridge)
+            return;
+        m_pool.start(new FnTask([this] {
+            rencal_bridge_invalidate_cache(m_bridge, nullptr);
+            QMetaObject::invokeMethod(this, &Backend::loadSnapshotAndEvents, Qt::QueuedConnection);
+        }));
+    });
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_watchDebounce, qOverload<>(&QTimer::start));
+
+    if (!m_bridge) {
+        setError(tr("Failed to initialize caldir storage"));
+        return;
+    }
+
+    loadSnapshotAndEvents();
+}
+
+Backend::~Backend() {
+    m_pool.waitForDone();
+    if (m_bridge) {
+        rencal_bridge_destroy(m_bridge);
+        m_bridge = nullptr;
+    }
+}
+
+void Backend::waitForIdle() {
+    m_pool.waitForDone();
+    QCoreApplication::processEvents();
+}
+
+QString Backend::headerTitle() const {
+    const QLocale loc;
+    if (m_viewMode == DayView)
+        return loc.toString(m_activeDate, QStringLiteral("dddd, MMMM d, yyyy"));
+    return loc.toString(m_activeDate, QStringLiteral("MMMM yyyy"));
+}
+
+QVariantMap Backend::selectedEvent() const {
+    if (m_selectedEventKey.isEmpty())
+        return {};
+    auto it = m_eventByKey.constFind(m_selectedEventKey);
+    return it != m_eventByKey.constEnd() ? it->toVariantMap() : QVariantMap{};
+}
+
+QStringList Backend::weekdayLabels() const {
+    const QLocale loc;
+    QStringList out;
+    const int startDay = weekStartsMonday() ? 1 : 7;
+    for (int i = 0; i < 7; ++i) {
+        const int dow = ((startDay - 1 + i) % 7) + 1;
+        out.append(loc.dayName(dow, QLocale::ShortFormat).toUpper());
+    }
+    return out;
+}
+
+QStringList Backend::groups() const {
+    QStringList keys = m_groups.keys();
+    if (!keys.contains(QStringLiteral("default")))
+        keys.prepend(QStringLiteral("default"));
+    keys.removeAll(QStringLiteral("default"));
+    keys.sort(Qt::CaseInsensitive);
+    keys.prepend(QStringLiteral("default"));
+    return keys;
+}
+
+QVariantList Backend::writableCalendars() const {
+    QVariantList list;
+    for (const CalendarInfo &c : m_calendars) {
+        if (!c.readOnly) {
+            list.append(QVariantMap{
+                {"slug", c.slug},
+                {"name", c.name},
+                {"color", c.color},
+                {"isDefault", c.slug == m_defaultCalendar},
+            });
+        }
+    }
+    return list;
+}
+
+QVariantList Backend::accounts() const {
+    QHash<QString, QVariantMap> byKey;
+    QStringList order;
+    for (const CalendarInfo &c : m_calendars) {
+        if (c.provider.isEmpty() || c.account.isEmpty())
+            continue;
+        const QString key = c.provider + QLatin1Char('/') + c.account;
+        if (!byKey.contains(key)) {
+            order.push_back(key);
+            byKey.insert(key, QVariantMap{
+                {"provider", c.provider},
+                {"account", c.account},
+                {"calendarCount", 0},
+            });
+        }
+        auto m = byKey.value(key);
+        m["calendarCount"] = m["calendarCount"].toInt() + 1;
+        byKey.insert(key, m);
+    }
+    QVariantList out;
+    for (const QString &k : order)
+        out.append(byKey.value(k));
+    return out;
+}
+
+QStringList Backend::visibleSlugs() const {
+    if (m_groups.contains(m_activeGroup)) {
+        const QStringList list = m_groups.value(m_activeGroup);
+        const QSet<QString> allowed(list.begin(), list.end());
+        QStringList slugs;
+        for (const CalendarInfo &c : m_calendars) {
+            if (allowed.contains(c.slug))
+                slugs.append(c.slug);
+        }
+        return slugs;
+    }
+    QStringList all;
+    for (const CalendarInfo &c : m_calendars)
+        all.append(c.slug);
+    return all;
+}
+
+void Backend::setError(const QString &msg) {
+    if (m_errorMessage != msg) {
+        m_errorMessage = msg;
+        emit errorMessageChanged();
+    }
+}
+
+void Backend::reload() {
+    if (!m_bridge)
+        return;
+    m_pool.start(new FnTask([this] {
+        rencal_bridge_invalidate_cache(m_bridge, nullptr);
+        QMetaObject::invokeMethod(this, &Backend::loadSnapshotAndEvents, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::loadSnapshotAndEvents() {
+    if (!m_bridge)
+        return;
+
+    m_loading = true;
+    emit loadingChanged();
+
+    m_pool.start(new FnTask([this] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(rencal_bridge_get_snapshot(m_bridge), &err);
+        QMetaObject::invokeMethod(this, [this, env, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                m_loading = false;
+                emit loadingChanged();
+                return;
+            }
+            const QJsonObject data = env.value("data").toObject();
+            m_calendarDir = data.value("calendar_dir").toString();
+            m_timeFormat = data.value("time_format").toString(QStringLiteral("24h"));
+            m_defaultCalendar = data.value("default_calendar").toString();
+            m_firstDayOfWeek = data.value("first_day_of_week").toString(QStringLiteral("monday"));
+            m_viewerTzid = data.value("viewer_tzid").toString();
+
+            m_groups.clear();
+            const QJsonObject groupsObj = data.value("groups").toObject();
+            for (auto it = groupsObj.constBegin(); it != groupsObj.constEnd(); ++it) {
+                QStringList slugs;
+                for (const auto &v : it.value().toArray())
+                    slugs.append(v.toString());
+                m_groups.insert(it.key(), slugs);
+            }
+
+            m_calendars.clear();
+            const QJsonArray calArr = data.value("calendars").toArray();
+            for (const auto &v : calArr) {
+                const QJsonObject o = v.toObject();
+                CalendarInfo ci;
+                ci.slug = o.value("slug").toString();
+                ci.name = o.value("name").toString();
+                ci.color = o.value("color").toString();
+                ci.provider = o.value("provider").toString();
+                ci.account = o.value("account").toString();
+                ci.email = o.value("email").toString();
+                ci.readOnly = o.value("read_only").toBool();
+                m_calendars.push_back(std::move(ci));
+            }
+
+            const QSet<QString> visSet = [&] {
+                const QStringList v = visibleSlugs();
+                return QSet<QString>(v.begin(), v.end());
+            }();
+            for (CalendarInfo &c : m_calendars)
+                c.visible = visSet.contains(c.slug);
+
+            m_calendarListModel.rebuild(m_calendars);
+            updateFileWatcher();
+            emit settingsChanged();
+            emit calendarsChanged();
+
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::loadEventsForCurrentRange() {
+    if (!m_bridge)
+        return;
+
+    const QDate monthStart(m_activeDate.year(), m_activeDate.month(), 1);
+    const QDate rangeStart = monthStart.addMonths(-2);
+    const QDate rangeEnd = monthStart.addMonths(3);
+    const QStringList slugs = visibleSlugs();
+    const quint64 gen = ++m_loadGeneration;
+
+    QHash<QString, QString> calNames;
+    for (const CalendarInfo &c : m_calendars)
+        calNames.insert(c.slug, c.name);
+
+    m_loading = true;
+    emit loadingChanged();
+
+    const QByteArray slugsBytes = QJsonDocument(QJsonArray::fromStringList(slugs)).toJson(QJsonDocument::Compact);
+    const QByteArray startBytes = (rangeStart.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
+    const QByteArray endBytes = (rangeEnd.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
+
+    m_pool.start(new FnTask([this, slugsBytes, startBytes, endBytes, rangeStart, rangeEnd, calNames, gen] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_list_events(
+                m_bridge,
+                slugsBytes.constData(),
+                startBytes.constData(),
+                endBytes.constData()),
+            &err);
+
+        QVector<EventItem> parsed;
+        if (err.isEmpty()) {
+            const QJsonArray arr = env.value("data").toArray();
+            parsed.reserve(arr.size());
+            for (const auto &v : arr)
+                parsed.push_back(EventItem::fromJson(v.toObject(), calNames));
+        }
+
+        QMetaObject::invokeMethod(this, [this, parsed = std::move(parsed), err, rangeStart, rangeEnd, gen] {
+            if (gen != m_loadGeneration)
+                return;
+            m_loading = false;
+            emit loadingChanged();
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            setError({});
+            m_loadedStart = rangeStart;
+            m_loadedEnd = rangeEnd;
+            m_events = parsed;
+            m_eventByKey.clear();
+            m_eventByKey.reserve(m_events.size());
+            for (const EventItem &e : m_events)
+                m_eventByKey.insert(e.key, e);
+
+            rebuildViews();
+            emit eventsLoaded();
+            if (!m_selectedEventKey.isEmpty())
+                emit selectedEventChanged();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::rebuildViews() {
+    m_agendaModel.rebuild(m_events, m_loadedStart, m_loadedEnd);
+    m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
+    m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+}
+
+void Backend::updateFileWatcher() {
+    if (m_calendarDir.isEmpty() || !QDir(m_calendarDir).exists())
+        return;
+    const QStringList existing = m_watcher.directories();
+    if (!existing.isEmpty())
+        m_watcher.removePaths(existing);
+    m_watcher.addPath(m_calendarDir);
+    for (const CalendarInfo &c : m_calendars) {
+        const QString calPath = QDir(m_calendarDir).filePath(c.slug);
+        if (QDir(calPath).exists())
+            m_watcher.addPath(calPath);
+    }
+}
+
+void Backend::goToday() {
+    selectDate(QDate::currentDate().toString(Qt::ISODate));
+}
+
+void Backend::navigatePrev() {
+    QDate next = m_activeDate;
+    if (m_viewMode == MonthView) next = m_activeDate.addMonths(-1);
+    else if (m_viewMode == WeekView) next = m_activeDate.addDays(-7);
+    else next = m_activeDate.addDays(-1);
+    selectDate(next.toString(Qt::ISODate));
+}
+
+void Backend::navigateNext() {
+    QDate next = m_activeDate;
+    if (m_viewMode == MonthView) next = m_activeDate.addMonths(1);
+    else if (m_viewMode == WeekView) next = m_activeDate.addDays(7);
+    else next = m_activeDate.addDays(1);
+    selectDate(next.toString(Qt::ISODate));
+}
+
+void Backend::selectDate(const QString &isoDate) {
+    const QDate d = QDate::fromString(isoDate, Qt::ISODate);
+    if (!d.isValid() || d == m_activeDate)
+        return;
+
+    const bool monthChanged = (d.year() != m_activeDate.year() || d.month() != m_activeDate.month());
+    m_activeDate = d;
+    emit activeDateChanged();
+
+    const bool outsideLoaded = !m_loadedStart.isValid()
+        || d < m_loadedStart.addDays(21)
+        || d > m_loadedEnd.addDays(-21);
+
+    if (outsideLoaded) {
+        loadEventsForCurrentRange();
+        return;
+    }
+
+    if (monthChanged)
+        m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
+    else
+        m_monthModel.updateSelection(m_activeDate);
+
+    m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+}
+
+void Backend::setViewMode(int mode) {
+    if (mode < MonthView || mode > DayView || mode == m_viewMode)
+        return;
+    m_viewMode = mode;
+    emit viewModeChanged();
+    emit activeDateChanged();
+    m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+}
+
+void Backend::toggleSidebar() {
+    m_sidebarVisible = !m_sidebarVisible;
+    emit sidebarVisibleChanged();
+}
+
+void Backend::selectEvent(const QString &eventKey) {
+    if (m_selectedEventKey == eventKey)
+        return;
+    m_selectedEventKey = eventKey;
+    emit selectedEventChanged();
+}
+
+void Backend::clearSelectedEvent() {
+    if (m_selectedEventKey.isEmpty())
+        return;
+    m_selectedEventKey.clear();
+    emit selectedEventChanged();
+}
+
+int Backend::agendaRowForDate(const QString &isoDate) const {
+    return m_agendaModel.rowForDate(QDate::fromString(isoDate, Qt::ISODate));
+}
+
+void Backend::createEvent(const QVariantMap &input) {
+    if (!m_bridge)
+        return;
+    QJsonObject obj;
+    obj["calendar_slug"] = input.value("calendarSlug").toString();
+    obj["summary"] = input.value("summary").toString().trimmed();
+    obj["description"] = input.value("description").toString();
+    obj["location"] = input.value("location").toString();
+    obj["url"] = input.value("url").toString();
+    obj["is_all_day"] = input.value("isAllDay").toBool();
+    obj["start_date"] = input.value("startDate").toString();
+    obj["end_date"] = input.value("endDate").toString();
+    obj["start_minutes"] = input.value("startMinutes").toInt();
+    obj["end_minutes"] = input.value("endMinutes").toInt();
+
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_create_event(m_bridge, payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            setError({});
+            emit eventSaved();
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::updateEvent(const QVariantMap &input) {
+    if (!m_bridge)
+        return;
+    QJsonObject obj;
+    obj["id"] = input.value("id").toString();
+    obj["calendar_slug"] = input.value("calendarSlug").toString();
+    if (input.contains("newCalendarSlug"))
+        obj["new_calendar_slug"] = input.value("newCalendarSlug").toString();
+    obj["summary"] = input.value("summary").toString().trimmed();
+    obj["description"] = input.value("description").toString();
+    obj["location"] = input.value("location").toString();
+    obj["url"] = input.value("url").toString();
+    obj["is_all_day"] = input.value("isAllDay").toBool();
+    obj["start_date"] = input.value("startDate").toString();
+    obj["end_date"] = input.value("endDate").toString();
+    obj["start_minutes"] = input.value("startMinutes").toInt();
+    obj["end_minutes"] = input.value("endMinutes").toInt();
+
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_update_event(m_bridge, payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            setError({});
+            emit eventSaved();
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
+    if (!m_bridge)
+        return;
+    const QByteArray slugBytes = calendarSlug.toUtf8();
+    const QByteArray idBytes = eventId.toUtf8();
+    m_pool.start(new FnTask([this, slugBytes, idBytes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_delete_event(m_bridge, slugBytes.constData(), idBytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            setError({});
+            clearSelectedEvent();
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::search(const QString &query) {
+    if (!m_bridge || query.trimmed().isEmpty()) {
+        m_searchModel.clear();
+        return;
+    }
+    const QByteArray slugsBytes = QJsonDocument(QJsonArray::fromStringList(visibleSlugs())).toJson(QJsonDocument::Compact);
+    const QByteArray qBytes = query.trimmed().toUtf8();
+    QHash<QString, QString> calNames;
+    for (const CalendarInfo &c : m_calendars)
+        calNames.insert(c.slug, c.name);
+
+    m_pool.start(new FnTask([this, slugsBytes, qBytes, calNames] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_search_events(m_bridge, slugsBytes.constData(), qBytes.constData()), &err);
+        QVector<EventItem> results;
+        if (err.isEmpty()) {
+            const QJsonArray arr = env.value("data").toArray();
+            results.reserve(arr.size());
+            for (const auto &v : arr)
+                results.push_back(EventItem::fromJson(v.toObject(), calNames));
+        }
+        QMetaObject::invokeMethod(this, [this, results = std::move(results)] {
+            m_searchModel.setResults(results);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::clearSearch() {
+    m_searchModel.clear();
+}
+
+void Backend::syncNow() {
+    if (!m_bridge || m_syncing)
+        return;
+    m_syncing = true;
+    m_syncStatusText = tr("Syncing...");
+    emit syncingChanged();
+
+    m_pool.start(new FnTask([this] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(rencal_bridge_sync(m_bridge), &err);
+        QMetaObject::invokeMethod(this, [this, env, err] {
+            m_syncing = false;
+            if (!err.isEmpty()) {
+                m_syncStatusText = tr("Sync failed");
+                setError(err);
+            } else {
+                const QJsonObject data = env.value("data").toObject();
+                const QJsonArray failures = data.value("failures").toArray();
+                if (failures.isEmpty()) {
+                    m_syncStatusText = tr("Up-to-date");
+                    setError({});
+                } else {
+                    m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
+                    setError(failures.first().toObject().value("message").toString());
+                }
+                loadEventsForCurrentRange();
+            }
+            emit syncingChanged();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setActiveGroup(const QString &group) {
+    if (group == m_activeGroup)
+        return;
+    m_activeGroup = group;
+    const QSet<QString> visSet = [&] {
+        const QStringList v = visibleSlugs();
+        return QSet<QString>(v.begin(), v.end());
+    }();
+    for (CalendarInfo &c : m_calendars)
+        c.visible = visSet.contains(c.slug);
+    m_calendarListModel.rebuild(m_calendars);
+    emit calendarsChanged();
+    loadEventsForCurrentRange();
+}
+
+void Backend::toggleCalendarVisible(const QString &slug, bool enabled) {
+    QStringList current = visibleSlugs();
+    if (enabled && !current.contains(slug))
+        current.append(slug);
+    else if (!enabled)
+        current.removeAll(slug);
+
+    if (m_activeGroup == QStringLiteral("default") && current.size() == m_calendars.size())
+        m_groups.remove(QStringLiteral("default"));
+    else
+        m_groups.insert(m_activeGroup, current);
+
+    const QSet<QString> visSet(current.begin(), current.end());
+    for (CalendarInfo &c : m_calendars)
+        c.visible = visSet.contains(c.slug);
+    m_calendarListModel.rebuild(m_calendars);
+    emit calendarsChanged();
+
+    QJsonObject groupsObj;
+    for (auto it = m_groups.constBegin(); it != m_groups.constEnd(); ++it)
+        groupsObj.insert(it.key(), QJsonArray::fromStringList(it.value()));
+    const QByteArray payload = QJsonDocument(groupsObj).toJson(QJsonDocument::Compact);
+
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_save_groups(m_bridge, payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::createGroup(const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || m_groups.contains(trimmed))
+        return;
+    QStringList all;
+    for (const CalendarInfo &c : m_calendars)
+        all.append(c.slug);
+    m_groups.insert(trimmed, all);
+    m_activeGroup = trimmed;
+
+    QJsonObject groupsObj;
+    for (auto it = m_groups.constBegin(); it != m_groups.constEnd(); ++it)
+        groupsObj.insert(it.key(), QJsonArray::fromStringList(it.value()));
+    const QByteArray payload = QJsonDocument(groupsObj).toJson(QJsonDocument::Compact);
+
+    emit calendarsChanged();
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_save_groups(m_bridge, payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::createLocalCalendar(const QString &name, const QString &color) {
+    if (!m_bridge || name.trimmed().isEmpty())
+        return;
+    const QByteArray nameBytes = name.trimmed().toUtf8();
+    const QByteArray colorBytes = color.toUtf8();
+    m_pool.start(new FnTask([this, nameBytes, colorBytes] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_create_local_calendar(m_bridge, nameBytes.constData(), colorBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) {
+                setError(err);
+                return;
+            }
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setTimeFormat(const QString &fmt) {
+    if (!m_bridge || fmt == m_timeFormat)
+        return;
+    m_timeFormat = fmt;
+    emit settingsChanged();
+    const QByteArray bytes = fmt.toUtf8();
+    m_pool.start(new FnTask([this, bytes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_time_format(m_bridge, bytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setFirstDayOfWeek(const QString &day) {
+    if (!m_bridge || day == m_firstDayOfWeek)
+        return;
+    m_firstDayOfWeek = day;
+    emit settingsChanged();
+    rebuildViews();
+    const QByteArray bytes = day.toUtf8();
+    m_pool.start(new FnTask([this, bytes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_first_day_of_week(m_bridge, bytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::openExternalUrl(const QString &url) {
+    if (!url.isEmpty())
+        QDesktopServices::openUrl(QUrl(url));
+}

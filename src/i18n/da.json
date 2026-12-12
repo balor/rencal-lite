@@ -1,0 +1,26 @@
+{
+  "%Ln calendars": {
+    "one": "%Ln kalender",
+    "other": "%Ln kalendere"
+  },
+  "+ New event": "+ Ny begivenhed",
+  "All day": "Hele dagen",
+  "Calendars": "Kalendere",
+  "Cancel": "Annuller",
+  "Close": "Luk",
+  "Day": "Dag",
+  "Delete": "Slet",
+  "Done": "Færdig",
+  "Edit": "Rediger",
+  "General": "Generelt",
+  "Keyboard shortcuts": "Tastaturgenveje",
+  "Month": "Måned",
+  "New event": "Ny begivenhed",
+  "Quit": "Afslut",
+  "Save": "Gem",
+  "Search": "Søg",
+  "Settings": "Indstillinger",
+  "Sync": "Synkroniser",
+  "Today": "I dag",
+  "Week": "Uge"
+}

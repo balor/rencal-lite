@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=renCal
+Comment=One line on what it does
+Exec=rencal-qt %f
+Icon=rencal-qt
+Terminal=false
+Categories=Utility;
+StartupWMClass=rencal-qt
