@@ -8,9 +8,17 @@ AbstractButton {
     property string variant: "secondary"
     property bool uppercase: false
     property int fontSize: 12
+    property string iconName: ""
+    property int iconSize: 15
+    property string trailingIconName: ""
 
     implicitHeight: 32
-    implicitWidth: Math.max(32, labelItem.implicitWidth + 20)
+    implicitWidth: {
+        if (text === "" && iconName !== "")
+            return 32
+        const iconW = (iconName !== "" ? iconSize + 6 : 0) + (trailingIconName !== "" ? 12 + 8 : 0)
+        return Math.max(32, labelItem.implicitWidth + iconW + 20)
+    }
     hoverEnabled: true
 
     readonly property color fg: theme.foreground
@@ -39,20 +47,45 @@ AbstractButton {
     }
 
     background: Rectangle {
-        radius: Math.min(4, theme.radius)
+        radius: 0
         color: btn.bgColor
         border.width: btn.variant === "secondary" || btn.variant === "active" ? 1 : 0
         border.color: Qt.alpha(btn.fg, btn.variant === "active" ? 0.22 : 0.12)
     }
 
-    contentItem: Label {
-        id: labelItem
-        text: btn.text
-        color: btn.textColor
-        font.pixelSize: btn.fontSize
-        font.weight: btn.variant === "primary" || btn.variant === "active" ? Font.Medium : Font.Normal
-        font.capitalization: btn.uppercase ? Font.AllUppercase : Font.MixedCase
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
+    contentItem: Item {
+        readonly property color color: btn.textColor
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 6
+
+            RenIcon {
+                visible: btn.iconName !== ""
+                name: btn.iconName
+                iconSize: btn.iconSize
+                color: btn.textColor
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Label {
+                id: labelItem
+                visible: btn.text !== ""
+                text: btn.text
+                color: btn.textColor
+                font.pixelSize: btn.fontSize
+                font.weight: btn.variant === "primary" || btn.variant === "active" ? Font.Medium : Font.Normal
+                font.capitalization: btn.uppercase ? Font.AllUppercase : Font.MixedCase
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            RenIcon {
+                visible: btn.trailingIconName !== ""
+                name: btn.trailingIconName
+                iconSize: 12
+                color: Qt.alpha(btn.textColor, 0.7)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
     }
 }

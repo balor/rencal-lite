@@ -3,7 +3,6 @@
     "one": "%Ln kalender",
     "other": "%Ln kalendere"
   },
-  "+ New event": "+ Ny begivenhed",
   "All day": "Hele dagen",
   "Calendars": "Kalendere",
   "Cancel": "Annuller",
@@ -18,9 +17,7 @@
   "New event": "Ny begivenhed",
   "Quit": "Afslut",
   "Save": "Gem",
-  "Search": "Søg",
   "Settings": "Indstillinger",
-  "Sync": "Synkroniser",
   "Today": "I dag",
   "Week": "Uge"
 }

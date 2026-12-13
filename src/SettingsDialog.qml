@@ -14,7 +14,7 @@ Popup {
     bottomPadding: 1
     leftPadding: 1
     rightPadding: 1
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
 
     property int tabIndex: 0
 
@@ -28,7 +28,11 @@ Popup {
         color: theme.background
         border.color: dlg.borderColor
         border.width: 1
-        radius: theme.radius
+        radius: 0
+    }
+
+    Overlay.modal: Rectangle {
+        color: Qt.rgba(0, 0, 0, 0.5)
     }
 
     contentItem: Item {
@@ -74,7 +78,7 @@ Popup {
 
                             Layout.fillWidth: true
                             Layout.preferredHeight: 32
-                            radius: Math.min(4, theme.radius)
+                            radius: 0
                             color: active ? dlg.activeNavBg : (navHover.hovered ? dlg.hoverBg : "transparent")
 
                             Label {
@@ -148,9 +152,9 @@ Popup {
                                 font.pixelSize: 13
                                 model: backend.groups
                                 currentIndex: Math.max(0, backend.groups.indexOf(backend.activeGroup))
-                                Material.roundedScale: theme.radius
+                                Material.roundedScale: Material.NotRounded
                                 background: Rectangle {
-                                    radius: Math.min(4, theme.radius)
+                                    radius: 0
                                     color: Qt.alpha(theme.foreground, 0.05)
                                     border.width: 1
                                     border.color: dlg.borderColor
@@ -328,7 +332,7 @@ Popup {
                                 required property var modelData
                                 width: ListView.view.width
                                 height: 48
-                                radius: Math.min(4, theme.radius)
+                                radius: 0
                                 color: Qt.alpha(theme.foreground, 0.05)
                                 border.width: 1
                                 border.color: dlg.borderColor

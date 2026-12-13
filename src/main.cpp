@@ -65,6 +65,16 @@ int main(int argc, char *argv[]) {
                 }
             });
         }
+        if (const QString q = qEnvironmentVariable("OMARCHY_LOOK_SEARCH"); !q.isEmpty()) {
+            QTimer::singleShot(1100 + keys.size() * 300, &app, [&engine, q] {
+                if (auto *root = engine.rootObjects().constFirst()) {
+                    if (auto *dlg = root->findChild<QObject *>("searchDialog")) {
+                        dlg->setProperty("initialQuery", q);
+                        QMetaObject::invokeMethod(dlg, "open");
+                    }
+                }
+            });
+        }
         const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))

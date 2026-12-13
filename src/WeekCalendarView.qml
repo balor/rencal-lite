@@ -161,7 +161,7 @@ Item {
                                 Rectangle {
                                     Layout.preferredWidth: 24
                                     Layout.preferredHeight: 24
-                                    radius: 12
+                                    radius: 0
                                     color: isToday ? root.todayColor : "transparent"
 
                                     Label {
@@ -215,12 +215,25 @@ Item {
                                         id: adBar
                                         required property var modelData
                                         readonly property bool isSel: backend.selectedEventKey === modelData.key
+                                        readonly property string rsvp: modelData.rsvp || ""
+                                        readonly property bool isDeclined: rsvp === "declined"
+                                        readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
+                                        readonly property color evColor: modelData.color || theme.accent
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 20
-                                        radius: Math.min(4, theme.radius)
-                                        color: Qt.alpha(modelData.color || theme.accent, isSel ? 0.42 : 0.26)
-                                        border.width: isSel ? 1 : 0
-                                        border.color: modelData.color || theme.accent
+                                        radius: 0
+                                        opacity: isUnconfirmed ? 0.55 : 1.0
+                                        color: isUnconfirmed
+                                            ? "transparent"
+                                            : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : 0.28))
+                                        border.width: !isUnconfirmed && isSel ? 1 : 0
+                                        border.color: evColor
+
+                                        DashedBorder {
+                                            visible: adBar.isUnconfirmed
+                                            anchors.fill: parent
+                                            borderColor: adBar.evColor
+                                        }
 
                                         Label {
                                             anchors.fill: parent
@@ -229,6 +242,7 @@ Item {
                                             text: adBar.modelData.summary
                                             font.pixelSize: 11
                                             font.weight: Font.Medium
+                                            font.strikeout: adBar.isDeclined
                                             color: theme.foreground
                                             verticalAlignment: Text.AlignVCenter
                                             maximumLineCount: 1
@@ -402,65 +416,115 @@ Item {
                                     }
                                 }
 
-                                // Timed events (supports click, drag-to-reschedule, and top/bottom edge resize)
+                                // Timed events (renCal cascading overlap layout + drag/resize + RSVP styles)
                                 Repeater {
                                     model: dayCol.timedEvents
                                     delegate: Rectangle {
                                         id: block
+                                        required property int index
                                         required property var modelData
                                         readonly property bool isSel: backend.selectedEventKey === modelData.key
                                         readonly property bool isBeingMoved: root.dragKind === "move" && root.dragEventKey === modelData.key
                                         readonly property bool isBeingResized: (root.dragKind === "resize-top" || root.dragKind === "resize-bottom") && root.dragEventKey === modelData.key
                                         readonly property bool canEdit: !modelData.readOnly
-                                        readonly property int colCount: Math.max(1, modelData.colCount)
-                                        readonly property real colW: (dayCol.width - 4) / colCount
+                                        readonly property string rsvp: modelData.rsvp || ""
+                                        readonly property bool isDeclined: rsvp === "declined"
+                                        readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
+                                        readonly property color evColor: modelData.color || theme.accent
+                                        readonly property real usableW: Math.max(1, dayCol.width - 2)
+                                        readonly property real coveredPx: (modelData.coveredFrac || 0) * usableW
+                                        readonly property bool isCompact: height < 34
 
-                                        x: 2 + modelData.col * colW
+                                        x: 1 + (modelData.leftFrac || 0) * usableW
                                         y: (modelData.startMinutes / 60.0) * root.hourHeight
-                                        width: Math.max(24, colW - 2)
-                                        height: Math.max(22, ((modelData.endMinutes - modelData.startMinutes) / 60.0) * root.hourHeight - 2)
+                                        width: Math.max(24, (modelData.widthFrac || 1.0) * usableW - 1)
+                                        height: Math.max(20, ((modelData.endMinutes - modelData.startMinutes) / 60.0) * root.hourHeight - 1)
+                                        z: 2 + index
                                         clip: true
-                                        opacity: isBeingResized ? 0.15 : (isBeingMoved ? 0.35 : 1.0)
-                                        radius: Math.min(4, theme.radius)
-                                        color: Qt.alpha(modelData.color || theme.accent, blockMouse.containsMouse || isSel ? 0.36 : 0.24)
-                                        border.width: 1
-                                        border.color: isSel
-                                            ? (modelData.color || theme.accent)
-                                            : Qt.alpha(modelData.color || theme.accent, 0.55)
+                                        opacity: isBeingResized ? 0.15 : (isBeingMoved ? 0.35 : (isUnconfirmed ? 0.55 : 1.0))
+                                        radius: 0
+                                        color: isUnconfirmed
+                                            ? "transparent"
+                                            : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : (blockMouse.containsMouse ? 0.34 : 0.25)))
+                                        border.width: isUnconfirmed ? 0 : 1
+                                        border.color: isSel ? evColor : theme.background
 
-                                        Rectangle {
-                                            width: 3
-                                            anchors.left: parent.left
-                                            anchors.top: parent.top
-                                            anchors.bottom: parent.bottom
-                                            radius: 1
-                                            color: block.modelData.color || theme.accent
+                                        DashedBorder {
+                                            visible: block.isUnconfirmed
+                                            anchors.fill: parent
+                                            borderColor: block.evColor
                                         }
 
-                                        ColumnLayout {
+                                        Rectangle {
+                                            visible: !block.isUnconfirmed
+                                            width: 3
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 1
+                                            anchors.top: parent.top
+                                            anchors.topMargin: 1
+                                            anchors.bottom: parent.bottom
+                                            anchors.bottomMargin: 1
+                                            radius: 0
+                                            color: block.evColor
+                                        }
+
+                                        // Single-line compact layout for short events (<34px)
+                                        RowLayout {
+                                            visible: block.isCompact
                                             anchors.fill: parent
-                                            anchors.leftMargin: 7
-                                            anchors.rightMargin: 4
-                                            anchors.topMargin: 2
-                                            anchors.bottomMargin: 2
-                                            spacing: 0
+                                            anchors.leftMargin: block.isUnconfirmed ? 6 : 8
+                                            anchors.rightMargin: Math.max(4, Math.min(block.width - 28, block.coveredPx + 4))
+                                            spacing: 4
 
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: block.modelData.summary
                                                 font.pixelSize: 11
                                                 font.weight: Font.Medium
+                                                font.strikeout: block.isDeclined
                                                 color: theme.foreground
                                                 maximumLineCount: 1
                                                 elide: Text.ElideRight
                                             }
 
                                             Label {
-                                                visible: block.height >= 34
-                                                Layout.fillWidth: true
-                                                text: block.modelData.timeLabel + (block.modelData.location !== "" ? (" · " + block.modelData.location) : "")
+                                                visible: block.width - block.coveredPx > 75
+                                                text: block.modelData.timeLabel
                                                 font.pixelSize: 10
-                                                color: root.mutedColor
+                                                font.strikeout: block.isDeclined
+                                                color: Qt.alpha(theme.foreground, 0.65)
+                                            }
+                                        }
+
+                                        // Multi-line layout for standard events (>=34px)
+                                        ColumnLayout {
+                                            visible: !block.isCompact
+                                            anchors.fill: parent
+                                            anchors.leftMargin: block.isUnconfirmed ? 6 : 8
+                                            anchors.rightMargin: Math.max(4, Math.min(block.width - 28, block.coveredPx + 4))
+                                            anchors.topMargin: 3
+                                            anchors.bottomMargin: 2
+                                            spacing: 1
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: block.modelData.summary
+                                                font.pixelSize: 11
+                                                font.weight: Font.Medium
+                                                font.strikeout: block.isDeclined
+                                                color: theme.foreground
+                                                maximumLineCount: 1
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: block.modelData.endTimeLabel !== ""
+                                                    ? (block.modelData.timeLabel + " – " + block.modelData.endTimeLabel)
+                                                    : block.modelData.timeLabel
+                                                font.pixelSize: 10
+                                                font.strikeout: block.isDeclined
+                                                color: Qt.alpha(theme.foreground, 0.68)
                                                 maximumLineCount: 1
                                                 elide: Text.ElideRight
                                             }
@@ -594,11 +658,11 @@ Item {
                                     z: 10
 
                                     Rectangle {
-                                        width: 8
-                                        height: 8
-                                        radius: 4
+                                        width: 7
+                                        height: 7
+                                        radius: 0
                                         anchors.verticalCenter: parent.verticalCenter
-                                        x: -4
+                                        x: -3
                                         color: parent.color
                                     }
                                 }
@@ -616,8 +680,8 @@ Item {
                         y: (root.dragPreviewStartMins / 60.0) * root.hourHeight
                         width: Math.max(24, colW - 4)
                         height: Math.max(22, ((root.dragPreviewEndMins - root.dragPreviewStartMins) / 60.0) * root.hourHeight - 2)
-                        radius: Math.min(4, theme.radius)
-                        color: Qt.alpha(root.dragColor || theme.accent, root.dragKind === "create" ? 0.30 : 0.42)
+                        radius: 0
+                        color: Qt.tint(theme.background, Qt.alpha(root.dragColor || theme.accent, root.dragKind === "create" ? 0.30 : 0.42))
                         border.width: 2
                         border.color: root.dragColor || theme.accent
 

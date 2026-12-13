@@ -25,7 +25,7 @@ AbstractButton {
             width: 16
             height: 16
             anchors.verticalCenter: parent.verticalCenter
-            radius: Math.min(3, theme.radius)
+            radius: 0
             color: cb.checked ? cb.boxColor : "transparent"
             border.width: 1
             border.color: cb.checked

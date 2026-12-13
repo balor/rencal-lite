@@ -321,6 +321,54 @@ private slots:
         QCOMPARE(resetSpy.count(), 0);
     }
 
+    void weekModelCascadingOverlapLayout() {
+        const QDate day(2026, 12, 14);
+        auto makeEv = [&](const QString &key, int startMin, int endMin, const QString &rsvp = {}) {
+            EventItem e;
+            e.key = key;
+            e.summary = key;
+            e.startDate = day;
+            e.endDate = day;
+            e.startMinutes = startMin;
+            e.endMinutes = endMin;
+            e.color = "#33b679";
+            e.rsvp = rsvp;
+            return e;
+        };
+
+        // Case 1: Event starting >=30m later nests indented on top of earlier event.
+        WeekModel model;
+        model.rebuild(day, true, true, {
+            makeEv("base", 9 * 60, 11 * 60),
+            makeEv("nested", 10 * 60 + 30, 11 * 60 + 30, "declined"),
+        });
+        QCOMPARE(model.rowCount(), 1);
+        const QVariantList timed = model.data(model.index(0), WeekModel::TimedEventsRole).toList();
+        QCOMPARE(timed.size(), 2);
+        const QVariantMap first = timed[0].toMap();
+        const QVariantMap second = timed[1].toMap();
+        QCOMPARE(first.value("key").toString(), QString("base"));
+        QCOMPARE(second.value("key").toString(), QString("nested"));
+        QVERIFY(std::abs(first.value("leftFrac").toDouble() - 0.0) < 1e-4);
+        QVERIFY(std::abs(first.value("widthFrac").toDouble() - 1.0) < 1e-4);
+        QVERIFY(std::abs(second.value("leftFrac").toDouble() - 0.1) < 1e-4);
+        QVERIFY(std::abs(second.value("widthFrac").toDouble() - 0.9) < 1e-4);
+        QCOMPARE(second.value("rsvp").toString(), QString("declined"));
+
+        // Case 2: Events starting together share columns side by side with 40% neighbour overlap.
+        model.rebuild(day, true, true, {
+            makeEv("left", 18 * 60, 19 * 60),
+            makeEv("right", 18 * 60, 19 * 60),
+        });
+        const QVariantList pair = model.data(model.index(0), WeekModel::TimedEventsRole).toList();
+        QCOMPARE(pair.size(), 2);
+        QVERIFY(std::abs(pair[0].toMap().value("leftFrac").toDouble() - 0.0) < 1e-4);
+        QVERIFY(std::abs(pair[0].toMap().value("coveredFrac").toDouble() - 0.2) < 1e-4);
+        QVERIFY(std::abs(pair[0].toMap().value("widthFrac").toDouble() - 0.7) < 1e-4);
+        QVERIFY(std::abs(pair[1].toMap().value("leftFrac").toDouble() - 0.5) < 1e-4);
+        QVERIFY(std::abs(pair[1].toMap().value("widthFrac").toDouble() - 0.5) < 1e-4);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -556,11 +604,11 @@ private slots:
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
         QVERIFY(backend.sidebarVisible());
 
-        // Accent button caption reads on the accent: black on fallback yellow.
+        // New event button uses crisp foreground icon color on dark secondary button.
         auto *button = item(window->contentItem(), "newEventButton");
         QVERIFY(button);
         QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+                 theme.foreground());
 
         // Help overlay opens with ? and closes with Escape.
         auto *help = window->findChild<QObject *>("help");

@@ -26,6 +26,7 @@ public:
         LocationRole,
         CalendarSlugRole,
         ReadOnlyRole,
+        RsvpRole,
     };
 
     explicit AgendaModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
@@ -53,6 +54,7 @@ private:
         QString location;
         QString calendarSlug;
         bool readOnly = false;
+        QString rsvp;
     };
 
     QVector<Row> m_rows;
@@ -75,6 +77,7 @@ public:
         AllEventsRole,
         OverflowCountRole,
         HasEventsRole,
+        DotColorsRole,
     };
 
     explicit MonthGridModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
@@ -102,6 +105,7 @@ private:
         bool isWeekend = false;
         QVariantList visibleEvents;
         QVariantList allEvents;
+        QStringList dotColors;
         int overflowCount = 0;
     };
 
@@ -244,6 +248,8 @@ public:
         ColorRole,
         LocationRole,
         CalendarNameRole,
+        RsvpRole,
+        IsAllDayRole,
     };
 
     explicit SearchModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}

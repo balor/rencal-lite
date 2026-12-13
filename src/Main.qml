@@ -17,6 +17,7 @@ ApplicationWindow {
     Material.accent: theme.accent
     Material.background: theme.background
     Material.foreground: theme.foreground
+    Material.roundedScale: Material.NotRounded
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
@@ -24,7 +25,7 @@ ApplicationWindow {
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
-    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || overflowPopup.opened
+    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened
 
     Shortcut { sequence: "Ctrl+B"; onActivated: backend.toggleSidebar() }
     Shortcut { sequence: "Ctrl+K"; onActivated: searchDialog.open() }
@@ -59,192 +60,202 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        ColumnLayout {
+        RowLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Top Toolbar (renCal compact 44px bar)
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 44
-                color: theme.background
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 6
-
-                    RenButton {
-                        objectName: "sidebarToggle"
-                        text: backend.sidebarVisible ? "◧" : "◨"
-                        variant: "ghost"
-                        fontSize: 15
-                        Layout.preferredWidth: 32
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 350
-                        ToolTip.text: qsTr("Toggle sidebar (Ctrl+B)")
-                        onClicked: backend.toggleSidebar()
-                    }
-
-                    RenButton {
-                        objectName: "todayButton"
-                        text: qsTr("Today")
-                        variant: "secondary"
-                        uppercase: true
-                        onClicked: backend.goToday()
-                    }
-
-                    RenButton {
-                        objectName: "prevButton"
-                        text: "‹"
-                        variant: "ghost"
-                        fontSize: 17
-                        Layout.preferredWidth: 30
-                        onClicked: backend.navigatePrev()
-                    }
-
-                    RenButton {
-                        objectName: "nextButton"
-                        text: "›"
-                        variant: "ghost"
-                        fontSize: 17
-                        Layout.preferredWidth: 30
-                        onClicked: backend.navigateNext()
-                    }
-
-                    Label {
-                        objectName: "headerTitle"
-                        text: backend.headerTitle
-                        font.pixelSize: 15
-                        font.weight: Font.DemiBold
-                        font.capitalization: Font.AllUppercase
-                        color: theme.foreground
-                        leftPadding: 4
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // View mode switcher: Month / Week / Day
-                    RowLayout {
-                        spacing: 2
-
-                        RenButton {
-                            objectName: "monthModeButton"
-                            text: qsTr("Month")
-                            variant: backend.viewMode === 0 ? "active" : "ghost"
-                            uppercase: true
-                            onClicked: backend.setViewMode(0)
-                        }
-
-                        RenButton {
-                            objectName: "weekModeButton"
-                            text: qsTr("Week")
-                            variant: backend.viewMode === 1 ? "active" : "ghost"
-                            uppercase: true
-                            onClicked: backend.setViewMode(1)
-                        }
-
-                        RenButton {
-                            objectName: "dayModeButton"
-                            text: qsTr("Day")
-                            variant: backend.viewMode === 2 ? "active" : "ghost"
-                            uppercase: true
-                            onClicked: backend.setViewMode(2)
-                        }
-                    }
-
-                    ComboBox {
-                        visible: backend.groups.length > 1
-                        Layout.preferredWidth: 124
-                        Layout.preferredHeight: 32
-                        model: backend.groups
-                        currentIndex: Math.max(0, backend.groups.indexOf(backend.activeGroup))
-                        font.pixelSize: 12
-                        Material.roundedScale: theme.radius
-                        onActivated: function(idx) {
-                            if (idx >= 0 && idx < backend.groups.length)
-                                backend.setActiveGroup(backend.groups[idx])
-                        }
-                    }
-
-                    RenButton {
-                        objectName: "searchButton"
-                        text: qsTr("Search")
-                        variant: "ghost"
-                        uppercase: true
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 350
-                        ToolTip.text: qsTr("Search events (Ctrl+K)")
-                        onClicked: searchDialog.open()
-                    }
-
-                    RenButton {
-                        objectName: "syncButton"
-                        text: backend.syncing ? qsTr("Syncing...") : qsTr("Sync")
-                        variant: "ghost"
-                        uppercase: true
-                        enabled: !backend.syncing
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 350
-                        ToolTip.text: backend.syncStatusText
-                        onClicked: backend.syncNow()
-                    }
-
-                    RenButton {
-                        objectName: "settingsButton"
-                        text: qsTr("Settings")
-                        variant: "ghost"
-                        uppercase: true
-                        onClicked: settingsDialog.open()
-                    }
+            // Full-height left sidebar (matches renCal layout)
+            AgendaSidebar {
+                visible: backend.sidebarVisible
+                Layout.preferredWidth: 280
+                Layout.fillHeight: true
+                onNewEventRequested: function(dateKey) {
+                    eventDialog.openForCreate(dateKey, 9 * 60, false)
                 }
-
-                Rectangle {
-                    height: 1
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    color: win.borderColor
-                }
+                onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
             }
 
-            // Error banner
-            Rectangle {
-                visible: backend.errorMessage !== ""
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                color: Qt.alpha(theme.colors.red || "#c34043", 0.20)
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: backend.errorMessage
-                        font.pixelSize: 12
-                        color: theme.foreground
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-
-            // Main body
-            RowLayout {
+            // Right main pane: symbolic 44px toolbar + calendar view
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
 
-                AgendaSidebar {
-                    visible: backend.sidebarVisible
-                    Layout.preferredWidth: 280
-                    Layout.fillHeight: true
-                    onNewEventRequested: function(dateKey) {
-                        eventDialog.openForCreate(dateKey, 9 * 60, false)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    color: theme.background
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+
+                        RenButton {
+                            objectName: "sidebarToggle"
+                            iconName: "sidebar"
+                            iconSize: 16
+                            variant: "ghost"
+                            Layout.preferredWidth: 32
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Toggle sidebar (Ctrl+B)")
+                            onClicked: backend.toggleSidebar()
+                        }
+
+                        RenButton {
+                            visible: !backend.sidebarVisible
+                            iconName: "plus"
+                            iconSize: 16
+                            variant: "secondary"
+                            Layout.preferredWidth: 32
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("New event (N)")
+                            onClicked: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false)
+                        }
+
+                        RenButton {
+                            objectName: "todayButton"
+                            text: qsTr("Today")
+                            variant: "secondary"
+                            uppercase: true
+                            onClicked: backend.goToday()
+                        }
+
+                        RenButton {
+                            objectName: "settingsButton"
+                            iconName: "settings"
+                            iconSize: 15
+                            variant: "ghost"
+                            Layout.preferredWidth: 32
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Settings")
+                            onClicked: settingsDialog.open()
+                        }
+
+                        RenButton {
+                            objectName: "syncButton"
+                            iconName: "cloud"
+                            iconSize: 16
+                            variant: "ghost"
+                            Layout.preferredWidth: 32
+                            enabled: !backend.syncing
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: backend.syncing ? qsTr("Syncing...") : backend.syncStatusText
+                            onClicked: backend.syncNow()
+
+                            SequentialAnimation on opacity {
+                                running: backend.syncing
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1.0; to: 0.35; duration: 500 }
+                                NumberAnimation { from: 0.35; to: 1.0; duration: 500 }
+                            }
+                        }
+
+                        // Compact period title + nav when sidebar is collapsed
+                        RowLayout {
+                            visible: !backend.sidebarVisible
+                            spacing: 4
+                            Layout.leftMargin: 6
+
+                            RenButton {
+                                iconName: "chevron-left"
+                                iconSize: 13
+                                variant: "ghost"
+                                Layout.preferredWidth: 26
+                                onClicked: backend.navigatePrev()
+                            }
+
+                            RenButton {
+                                iconName: "chevron-right"
+                                iconSize: 13
+                                variant: "ghost"
+                                Layout.preferredWidth: 26
+                                onClicked: backend.navigateNext()
+                            }
+
+                            Label {
+                                text: backend.headerTitle
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                font.capitalization: Font.AllUppercase
+                                color: theme.foreground
+                                leftPadding: 4
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        // Calendar group switcher (only when >=2 groups)
+                        RenButton {
+                            id: groupSwitcherBtn
+                            visible: backend.groups.length > 1
+                            text: backend.activeGroup
+                            variant: "secondary"
+                            trailingIconName: "chevron-down"
+                            onClicked: groupMenu.opened ? groupMenu.close() : groupMenu.open()
+                        }
+
+                        // View mode dropdown (Month / Week / Day)
+                        RenButton {
+                            id: viewModeBtn
+                            objectName: "viewModeButton"
+                            text: backend.viewMode === 0
+                                ? qsTr("Month")
+                                : (backend.viewMode === 1 ? qsTr("Week") : qsTr("Day"))
+                            variant: "secondary"
+                            uppercase: true
+                            trailingIconName: "chevron-down"
+                            Layout.preferredWidth: 96
+                            onClicked: viewMenu.opened ? viewMenu.close() : viewMenu.open()
+                        }
+
+                        RenButton {
+                            objectName: "searchButton"
+                            iconName: "search"
+                            iconSize: 15
+                            variant: "ghost"
+                            Layout.preferredWidth: 32
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Search events (Ctrl+K)")
+                            onClicked: searchDialog.open()
+                        }
                     }
-                    onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
+
+                    Rectangle {
+                        height: 1
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        color: win.borderColor
+                    }
+                }
+
+                // Error banner
+                Rectangle {
+                    visible: backend.errorMessage !== ""
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    color: Qt.alpha(theme.colors.red || "#c34043", 0.20)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.errorMessage
+                            font.pixelSize: 12
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
 
                 StackLayout {
@@ -281,6 +292,157 @@ ApplicationWindow {
         }
     }
 
+    // View mode dropdown popup
+    Popup {
+        id: viewMenu
+        parent: viewModeBtn
+        x: viewModeBtn.width - width
+        y: viewModeBtn.height + 4
+        width: 156
+        padding: 4
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        Material.roundedScale: Material.NotRounded
+
+        background: Rectangle {
+            color: win.popoverBg
+            border.color: win.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Repeater {
+                model: [
+                    { mode: 0, label: qsTr("Month"), key: "M" },
+                    { mode: 1, label: qsTr("Week"), key: "W" },
+                    { mode: 2, label: qsTr("Day"), key: "D" }
+                ]
+                delegate: Rectangle {
+                    id: vmItem
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    radius: 0
+                    color: vmHover.hovered ? win.hoverBg : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        Item {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            RenIcon {
+                                visible: backend.viewMode === vmItem.modelData.mode
+                                anchors.centerIn: parent
+                                name: "check"
+                                iconSize: 13
+                                color: theme.foreground
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: vmItem.modelData.label
+                            font.pixelSize: 12
+                            color: theme.foreground
+                        }
+
+                        Label {
+                            text: vmItem.modelData.key
+                            font.pixelSize: 11
+                            color: win.mutedColor
+                        }
+                    }
+
+                    HoverHandler { id: vmHover }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            backend.setViewMode(vmItem.modelData.mode)
+                            viewMenu.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Group switcher dropdown popup
+    Popup {
+        id: groupMenu
+        parent: groupSwitcherBtn
+        x: groupSwitcherBtn.width - width
+        y: groupSwitcherBtn.height + 4
+        width: 170
+        padding: 4
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        Material.roundedScale: Material.NotRounded
+
+        background: Rectangle {
+            color: win.popoverBg
+            border.color: win.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Repeater {
+                model: backend.groups
+                delegate: Rectangle {
+                    id: grpItem
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    radius: 0
+                    color: grpHover.hovered ? win.hoverBg : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        Item {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            RenIcon {
+                                visible: backend.activeGroup === grpItem.modelData
+                                anchors.centerIn: parent
+                                name: "check"
+                                iconSize: 13
+                                color: theme.foreground
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: grpItem.modelData
+                            font.pixelSize: 12
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    HoverHandler { id: grpHover }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            backend.setActiveGroup(grpItem.modelData)
+                            groupMenu.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // "+N more" day events popup
     Popup {
         id: overflowPopup
@@ -288,7 +450,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 14
-        Material.roundedScale: theme.radius
+        Material.roundedScale: Material.NotRounded
 
         property string dateKey: ""
         property var events: []
@@ -297,7 +459,11 @@ ApplicationWindow {
             color: win.popoverBg
             border.color: win.borderColor
             border.width: 1
-            radius: theme.radius
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.5)
         }
 
         contentItem: ColumnLayout {
@@ -322,9 +488,13 @@ ApplicationWindow {
                 delegate: Rectangle {
                     id: ovRow
                     required property var modelData
+                    readonly property string rsvp: modelData.rsvp || ""
+                    readonly property bool isDeclined: rsvp === "declined"
+                    readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
                     width: ListView.view.width
                     height: 28
-                    radius: Math.min(4, theme.radius)
+                    radius: 0
+                    opacity: isUnconfirmed ? 0.5 : 1.0
                     color: ovHover.hovered ? win.hoverBg : "transparent"
 
                     RowLayout {
@@ -334,9 +504,9 @@ ApplicationWindow {
                         spacing: 6
 
                         Rectangle {
-                            Layout.preferredWidth: 8
-                            Layout.preferredHeight: 8
-                            radius: 4
+                            Layout.preferredWidth: 6
+                            Layout.preferredHeight: 6
+                            radius: 0
                             color: ovRow.modelData.color || theme.accent
                         }
 
@@ -344,6 +514,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             text: ovRow.modelData.summary
                             font.pixelSize: 12
+                            font.strikeout: ovRow.isDeclined
                             color: theme.foreground
                             maximumLineCount: 1
                             elide: Text.ElideRight
@@ -352,6 +523,7 @@ ApplicationWindow {
                         Label {
                             text: ovRow.modelData.timeLabel
                             font.pixelSize: 11
+                            font.strikeout: ovRow.isDeclined
                             color: win.mutedColor
                         }
                     }
@@ -389,12 +561,16 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 20
-        Material.roundedScale: theme.radius
+        Material.roundedScale: Material.NotRounded
         background: Rectangle {
             color: win.popoverBg
             border.color: win.borderColor
             border.width: 1
-            radius: theme.radius
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.5)
         }
 
         contentItem: ColumnLayout {

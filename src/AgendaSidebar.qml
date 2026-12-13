@@ -13,8 +13,18 @@ Rectangle {
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.05)
-    readonly property color selectedBg: Qt.alpha(theme.foreground, 0.15)
+    readonly property color selectedBg: Qt.alpha(theme.foreground, 0.14)
     readonly property color todayColor: theme.colors.blue || theme.accent
+    readonly property color brandColor: theme.colors.red || theme.accent
+
+    readonly property string monthHeading: {
+        const parts = backend.headerTitle.trim().split(" ")
+        return parts.length > 1 ? parts.slice(0, parts.length - 1).join(" ") : backend.headerTitle
+    }
+    readonly property string yearHeading: {
+        const parts = backend.headerTitle.trim().split(" ")
+        return parts.length > 1 ? parts[parts.length - 1] : ""
+    }
 
     function contrastingOn(c) {
         const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
@@ -37,35 +47,97 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Top action button
+        // Top sidebar toolbar (aligned with 44px main header, compact square '+' button)
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 48
+            Layout.preferredHeight: 44
 
-            RenButton {
-                id: newBtn
-                objectName: "newEventButton"
+            RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                anchors.topMargin: 8
-                anchors.bottomMargin: 8
-                text: qsTr("+ New event")
-                variant: "primary"
-                uppercase: true
-                onClicked: sidebar.newEventRequested(backend.activeDateKey)
+                anchors.rightMargin: 10
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    id: newBtn
+                    objectName: "newEventButton"
+                    iconName: "plus"
+                    iconSize: 16
+                    variant: "secondary"
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("New event (N)")
+                    onClicked: sidebar.newEventRequested(backend.activeDateKey)
+                }
             }
         }
 
-        // Compact Mini-Calendar
+        // Month & Year header with prev/next month chevrons (matches renCal Minical)
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 196
+            Layout.preferredHeight: 38
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 10
+                spacing: 4
+
+                Label {
+                    objectName: "headerTitle"
+                    text: sidebar.monthHeading
+                    font.pixelSize: 19
+                    font.weight: Font.Bold
+                    font.capitalization: Font.AllUppercase
+                    color: theme.foreground
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    text: sidebar.yearHeading
+                    font.pixelSize: 19
+                    font.weight: Font.Normal
+                    color: sidebar.brandColor
+                    leftPadding: 4
+                }
+
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    objectName: "prevButton"
+                    iconName: "chevron-up"
+                    iconSize: 14
+                    variant: "ghost"
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    onClicked: backend.navigatePrev()
+                }
+
+                RenButton {
+                    objectName: "nextButton"
+                    iconName: "chevron-down"
+                    iconSize: 14
+                    variant: "ghost"
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    onClicked: backend.navigateNext()
+                }
+            }
+        }
+
+        // Compact Mini-Calendar with sharp square highlights & square event color dots
+        Item {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 204
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
                 anchors.bottomMargin: 8
                 spacing: 4
 
@@ -77,7 +149,7 @@ Rectangle {
                         delegate: Label {
                             required property string modelData
                             Layout.fillWidth: true
-                            text: modelData.slice(0, 2)
+                            text: modelData
                             font.pixelSize: 10
                             font.weight: Font.Medium
                             color: sidebar.mutedColor
@@ -90,59 +162,72 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     columns: 7
-                    rowSpacing: 1
+                    rowSpacing: 2
                     columnSpacing: 1
 
                     Repeater {
                         model: backend.monthModel
                         delegate: Item {
+                            id: miniCell
                             required property string dateKey
                             required property int dayNumber
                             required property bool isCurrentMonth
                             required property bool isToday
                             required property bool isSelected
                             required property bool hasEvents
+                            required property var dotColors
 
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
-                            Rectangle {
+                            Column {
                                 anchors.centerIn: parent
-                                width: 24
-                                height: 24
-                                radius: isToday ? 12 : Math.min(4, theme.radius)
-                                color: isToday
-                                    ? sidebar.todayColor
-                                    : (isSelected
-                                        ? sidebar.selectedBg
-                                        : (miniHover.hovered ? sidebar.hoverBg : "transparent"))
-
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: dayNumber
-                                    font.pixelSize: 11
-                                    font.weight: isToday || isSelected ? Font.DemiBold : Font.Normal
-                                    color: isToday
-                                        ? sidebar.contrastingOn(sidebar.todayColor)
-                                        : (isCurrentMonth ? theme.foreground : sidebar.mutedColor)
-                                }
+                                spacing: 2
 
                                 Rectangle {
-                                    visible: hasEvents && !isToday
-                                    width: 3
-                                    height: 3
-                                    radius: 2
-                                    color: sidebar.todayColor
+                                    width: 22
+                                    height: 20
+                                    radius: 0
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 1
+                                    color: miniCell.isToday
+                                        ? sidebar.todayColor
+                                        : (miniCell.isSelected
+                                            ? sidebar.selectedBg
+                                            : (miniHover.hovered ? sidebar.hoverBg : "transparent"))
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: miniCell.dayNumber
+                                        font.pixelSize: 11
+                                        font.weight: miniCell.isToday || miniCell.isSelected ? Font.DemiBold : Font.Normal
+                                        color: miniCell.isToday
+                                            ? sidebar.contrastingOn(sidebar.todayColor)
+                                            : (miniCell.isCurrentMonth ? theme.foreground : sidebar.mutedColor)
+                                    }
+                                }
+
+                                Row {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    spacing: 2
+                                    height: 3
+
+                                    Repeater {
+                                        model: miniCell.dotColors || []
+                                        delegate: Rectangle {
+                                            required property string modelData
+                                            width: 3
+                                            height: 3
+                                            radius: 0
+                                            color: modelData
+                                        }
+                                    }
                                 }
                             }
 
                             HoverHandler { id: miniHover }
                             MouseArea {
                                 anchors.fill: parent
-                                onClicked: backend.selectDate(dateKey)
+                                onClicked: backend.selectDate(miniCell.dateKey)
                             }
                         }
                     }
@@ -188,16 +273,21 @@ Rectangle {
                     required property string timeLabel
                     required property string eventColor
                     required property bool isAllDay
+                    required property string rsvp
+
+                    readonly property bool isDeclined: rsvp === "declined"
+                    readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
+                    readonly property color evColor: eventColor || theme.accent
 
                     width: ListView.view.width
-                    height: isHeader ? 28 : 32
+                    height: isHeader ? 28 : 30
 
                     readonly property bool isEventSelected: !isHeader && backend.selectedEventKey === eventKey
 
                     Label {
                         visible: rowItem.isHeader
                         anchors.fill: parent
-                        anchors.leftMargin: 6
+                        anchors.leftMargin: 4
                         anchors.topMargin: 6
                         text: rowItem.dateLabel
                         font.pixelSize: 11
@@ -211,12 +301,23 @@ Rectangle {
                     Rectangle {
                         visible: !rowItem.isHeader
                         anchors.fill: parent
-                        radius: Math.min(4, theme.radius)
-                        color: rowItem.isEventSelected
-                            ? Qt.alpha(rowItem.eventColor || theme.accent, 0.25)
-                            : (rowHover.hovered ? sidebar.hoverBg : "transparent")
-                        border.width: rowItem.isEventSelected ? 1 : 0
-                        border.color: rowItem.eventColor || theme.accent
+                        radius: 0
+                        opacity: rowItem.isUnconfirmed ? 0.5 : 1.0
+                        color: rowItem.isAllDay
+                            ? (rowItem.isUnconfirmed
+                                ? "transparent"
+                                : Qt.tint(theme.background, Qt.alpha(rowItem.evColor, rowItem.isEventSelected ? 0.36 : 0.22)))
+                            : (rowItem.isEventSelected
+                                ? Qt.alpha(rowItem.evColor, 0.24)
+                                : (rowHover.hovered ? sidebar.hoverBg : "transparent"))
+                        border.width: !rowItem.isUnconfirmed && rowItem.isEventSelected ? 1 : 0
+                        border.color: rowItem.evColor
+
+                        DashedBorder {
+                            visible: rowItem.isAllDay && rowItem.isUnconfirmed
+                            anchors.fill: parent
+                            borderColor: rowItem.evColor
+                        }
 
                         RowLayout {
                             anchors.fill: parent
@@ -225,16 +326,18 @@ Rectangle {
                             spacing: 6
 
                             Rectangle {
+                                visible: !rowItem.isAllDay
                                 Layout.preferredWidth: 3
-                                Layout.preferredHeight: 18
-                                radius: 1
-                                color: rowItem.eventColor || theme.accent
+                                Layout.preferredHeight: 16
+                                radius: 0
+                                color: rowItem.evColor
                             }
 
                             Label {
                                 Layout.fillWidth: true
                                 text: rowItem.summary
                                 font.pixelSize: 12
+                                font.strikeout: rowItem.isDeclined
                                 color: theme.foreground
                                 maximumLineCount: 1
                                 elide: Text.ElideRight
@@ -243,6 +346,7 @@ Rectangle {
                             Label {
                                 text: rowItem.timeLabel
                                 font.pixelSize: 10
+                                font.strikeout: rowItem.isDeclined
                                 color: sidebar.mutedColor
                             }
                         }

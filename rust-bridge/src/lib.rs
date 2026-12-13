@@ -184,6 +184,7 @@ struct EventDto {
     color: String,
     read_only: bool,
     is_recurring: bool,
+    rsvp: String,
     organizer_name: String,
     organizer_email: String,
     attendees: Vec<AttendeeDto>,
@@ -347,6 +348,7 @@ fn to_event_dto(
     e: &Event,
     slug: &str,
     cal_color: &str,
+    cal_email: Option<&str>,
     read_only: bool,
     is_recurring: bool,
     use_24h: bool,
@@ -394,6 +396,22 @@ fn to_event_dto(
         })
         .collect();
 
+    let rsvp = cal_email
+        .map(str::to_lowercase)
+        .and_then(|email| {
+            e.attendees
+                .iter()
+                .find(|a| a.email.to_lowercase() == email)
+                .and_then(|a| a.status)
+        })
+        .map(|s| match s {
+            ParticipationStatus::Accepted => "accepted".to_string(),
+            ParticipationStatus::Declined => "declined".to_string(),
+            ParticipationStatus::Tentative => "tentative".to_string(),
+            ParticipationStatus::NeedsAction => "needs-action".to_string(),
+        })
+        .unwrap_or_default();
+
     let (organizer_name, organizer_email) = e
         .organizer
         .as_ref()
@@ -430,6 +448,7 @@ fn to_event_dto(
         color: cal_color.to_string(),
         read_only,
         is_recurring,
+        rsvp,
         organizer_name,
         organizer_email,
         attendees,
@@ -501,7 +520,7 @@ impl RencalBridge {
         })
     }
 
-    fn calendar_meta_map(&self) -> HashMap<String, (String, bool)> {
+    fn calendar_meta_map(&self) -> HashMap<String, (String, bool, Option<String>)> {
         let guard = self.caldir.read();
         let mut map = HashMap::new();
         for cal in guard.calendars().into_iter().flatten() {
@@ -511,7 +530,8 @@ impl RencalBridge {
                     .map(str::to_owned)
                     .unwrap_or_else(|| fallback_color(slug));
                 let read_only = cal.read_only_setting() == Some(true);
-                map.insert(slug.to_string(), (color, read_only));
+                let email = cal.remote_email().map(str::to_owned);
+                map.insert(slug.to_string(), (color, read_only, email));
             }
         }
         map
@@ -682,10 +702,10 @@ pub extern "C" fn rencal_bridge_list_events(
         let Ok(parsed) = bridge.events_for_slug(slug) else {
             continue;
         };
-        let (color, read_only) = meta
+        let (color, read_only, cal_email) = meta
             .get(slug)
             .cloned()
-            .unwrap_or_else(|| (fallback_color(slug), false));
+            .unwrap_or_else(|| (fallback_color(slug), false, None));
 
         let recurring_uids: HashMap<String, bool> = parsed
             .iter()
@@ -700,7 +720,15 @@ pub extern "C" fn rencal_bridge_list_events(
             let is_rec = ev.recurrence.is_some()
                 || ev.recurrence_id.is_some()
                 || recurring_uids.contains_key(ev.uid.as_str());
-            out.push(to_event_dto(&ev, slug, &color, read_only, is_rec, use_24h));
+            out.push(to_event_dto(
+                &ev,
+                slug,
+                &color,
+                cal_email.as_deref(),
+                read_only,
+                is_rec,
+                use_24h,
+            ));
         }
     }
 
@@ -740,10 +768,10 @@ pub extern "C" fn rencal_bridge_search_events(
         let Ok(parsed) = bridge.events_for_slug(slug) else {
             continue;
         };
-        let (color, read_only) = meta
+        let (color, read_only, cal_email) = meta
             .get(slug)
             .cloned()
-            .unwrap_or_else(|| (fallback_color(slug), false));
+            .unwrap_or_else(|| (fallback_color(slug), false, None));
 
         for ev in parsed.iter() {
             if ev.status == Status::Cancelled {
@@ -763,7 +791,15 @@ pub extern "C" fn rencal_bridge_search_events(
                 .contains(&query_str);
             if summary_hit || location_hit {
                 let is_rec = ev.recurrence.is_some() || ev.recurrence_id.is_some();
-                out.push(to_event_dto(ev, slug, &color, read_only, is_rec, use_24h));
+                out.push(to_event_dto(
+                    ev,
+                    slug,
+                    &color,
+                    cal_email.as_deref(),
+                    read_only,
+                    is_rec,
+                    use_24h,
+                ));
             }
         }
     }
@@ -817,10 +853,12 @@ pub extern "C" fn rencal_bridge_create_event(
         .color()
         .map(str::to_owned)
         .unwrap_or_else(|| fallback_color(&input.calendar_slug));
+    let cal_email = calendar.remote_email().map(str::to_owned);
     let dto = to_event_dto(
         created.event(),
         &input.calendar_slug,
         &color,
+        cal_email.as_deref(),
         false,
         false,
         use_24h,

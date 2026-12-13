@@ -2,6 +2,8 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="RenButton.qml">RenButton.qml</file>
+        <file alias="RenIcon.qml">RenIcon.qml</file>
+        <file alias="DashedBorder.qml">DashedBorder.qml</file>
         <file alias="RenInput.qml">RenInput.qml</file>
         <file alias="RenCheckBox.qml">RenCheckBox.qml</file>
         <file alias="AgendaSidebar.qml">AgendaSidebar.qml</file>

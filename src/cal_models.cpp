@@ -2,6 +2,7 @@
 
 #include <QLocale>
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace {
@@ -41,14 +42,35 @@ QString providerDisplayName(const QString &slug) {
     return slug.left(1).toUpper() + slug.mid(1);
 }
 
-// Packs timed events for a single day into side-by-side columns per overlap cluster.
+// Lays out overlapping timed events Google Calendar / renCal style (1:1 port of
+// src/hooks/cal-events/timed-overlaps.ts): events starting together sit side by side,
+// extending slightly under their right-hand neighbour; events starting >=30m later
+// nest on top, indented so titles beneath stay visible. Returns in back-to-front paint order.
 QVariantList layoutTimedEventsForDay(const QVector<const EventItem *> &dayTimed, const QDate &day) {
+    constexpr double kDayMinutes = 1440.0;
+    constexpr double kNestAfter = (30.0 / kDayMinutes) * 100.0;
+    constexpr double kNestIndent = 0.1;
+    constexpr double kMinNestedWidth = 0.5;
+    constexpr double kColumnOverlap = 0.4;
+    constexpr double kOverlapEps = 1e-5;
+
     struct Block {
         const EventItem *ev;
         int startMin;
         int endMin;
+        double top = 0.0;
+        double height = 0.0;
+        double left = 0.0;
+        double width = 1.0;
+        double coveredWidth = 0.0;
+        int clusterIdx = 0;
         int col = 0;
-        int colCount = 1;
+    };
+
+    struct Cluster {
+        double start = 0.0;
+        double left = 0.0;
+        QVector<QVector<int>> columns;
     };
 
     QVector<Block> blocks;
@@ -58,46 +80,107 @@ QVariantList layoutTimedEventsForDay(const QVector<const EventItem *> &dayTimed,
         int e = (ev->endDate > day) ? 24 * 60 : ev->endMinutes;
         if (e <= s)
             e = std::min(24 * 60, s + 30);
-        blocks.push_back(Block{ev, s, e, 0, 1});
+        Block b;
+        b.ev = ev;
+        b.startMin = s;
+        b.endMin = e;
+        b.top = (static_cast<double>(s) / kDayMinutes) * 100.0;
+        b.height = (static_cast<double>(e - s) / kDayMinutes) * 100.0;
+        blocks.push_back(b);
     }
 
     std::sort(blocks.begin(), blocks.end(), [](const Block &a, const Block &b) {
-        if (a.startMin != b.startMin) return a.startMin < b.startMin;
-        return a.endMin > b.endMin;
+        if (std::abs(a.top - b.top) > kOverlapEps)
+            return a.top < b.top;
+        return a.height > b.height;
     });
 
-    // Partition into connected overlapping clusters, then greedily assign columns.
-    int clusterStart = 0;
-    while (clusterStart < blocks.size()) {
-        int clusterEnd = clusterStart + 1;
-        int maxEnd = blocks[clusterStart].endMin;
-        while (clusterEnd < blocks.size() && blocks[clusterEnd].startMin < maxEnd) {
-            maxEnd = std::max(maxEnd, blocks[clusterEnd].endMin);
-            ++clusterEnd;
+    auto endOf = [](const Block &b) { return b.top + b.height; };
+    auto overlaps = [&](const Block &a, const Block &b) {
+        return a.top < endOf(b) - kOverlapEps && b.top < endOf(a) - kOverlapEps;
+    };
+
+    QVector<Cluster> clusters;
+    auto leftOf = [&](int idx) {
+        const Cluster &cl = clusters[blocks[idx].clusterIdx];
+        const double share = (1.0 - cl.left) / std::max<qsizetype>(1, cl.columns.size());
+        return cl.left + blocks[idx].col * share;
+    };
+
+    for (int i = 0; i < blocks.size(); ++i) {
+        QVector<int> active;
+        for (int j = 0; j < i; ++j) {
+            if (endOf(blocks[j]) > blocks[i].top + kOverlapEps)
+                active.push_back(j);
         }
 
-        QVector<int> colEnds;
-        for (int i = clusterStart; i < clusterEnd; ++i) {
-            int assigned = -1;
-            for (int c = 0; c < colEnds.size(); ++c) {
-                if (colEnds[c] <= blocks[i].startMin) {
-                    assigned = c;
-                    colEnds[c] = blocks[i].endMin;
-                    break;
-                }
-            }
-            if (assigned < 0) {
-                assigned = colEnds.size();
-                colEnds.push_back(blocks[i].endMin);
-            }
-            blocks[i].col = assigned;
+        int newestCluster = -1;
+        for (int j : active) {
+            const int ci = blocks[j].clusterIdx;
+            if (newestCluster < 0 || clusters[ci].start > clusters[newestCluster].start)
+                newestCluster = ci;
         }
-        const int totalCols = std::max(1, static_cast<int>(colEnds.size()));
-        for (int i = clusterStart; i < clusterEnd; ++i)
-            blocks[i].colCount = totalCols;
 
-        clusterStart = clusterEnd;
+        int targetCluster = newestCluster;
+        if (targetCluster < 0 || blocks[i].top - clusters[targetCluster].start >= kNestAfter) {
+            double left = 0.0;
+            if (!active.isEmpty()) {
+                double maxLeft = leftOf(active[0]);
+                for (int k = 1; k < active.size(); ++k)
+                    maxLeft = std::max(maxLeft, leftOf(active[k]));
+                left = std::min(maxLeft + kNestIndent, 1.0 - kMinNestedWidth);
+            }
+            targetCluster = clusters.size();
+            clusters.push_back(Cluster{blocks[i].top, left, {}});
+        }
+
+        Cluster &cl = clusters[targetCluster];
+        int col = -1;
+        for (int c = 0; c < cl.columns.size(); ++c) {
+            if (endOf(blocks[cl.columns[c].back()]) <= blocks[i].top + kOverlapEps) {
+                col = c;
+                break;
+            }
+        }
+        if (col < 0) {
+            col = cl.columns.size();
+            cl.columns.push_back({});
+        }
+        cl.columns[col].push_back(i);
+        blocks[i].clusterIdx = targetCluster;
+        blocks[i].col = col;
     }
+
+    for (const Cluster &cl : clusters) {
+        const double share = (1.0 - cl.left) / std::max<qsizetype>(1, cl.columns.size());
+        for (int c = 0; c < cl.columns.size(); ++c) {
+            for (int idx : cl.columns[c]) {
+                int span = 1;
+                while (c + span < cl.columns.size()) {
+                    bool blocked = false;
+                    for (int otherIdx : cl.columns[c + span]) {
+                        if (overlaps(blocks[otherIdx], blocks[idx])) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if (blocked)
+                        break;
+                    ++span;
+                }
+                blocks[idx].left = cl.left + c * share;
+                blocks[idx].coveredWidth = (c + span < cl.columns.size()) ? share * kColumnOverlap : 0.0;
+                blocks[idx].width = span * share + blocks[idx].coveredWidth;
+            }
+        }
+    }
+
+    // Reorder into paint order: back to front (earlier clusters beneath later ones, left beneath right).
+    std::stable_sort(blocks.begin(), blocks.end(), [](const Block &a, const Block &b) {
+        if (a.clusterIdx != b.clusterIdx)
+            return a.clusterIdx < b.clusterIdx;
+        return a.col < b.col;
+    });
 
     QVariantList result;
     result.reserve(blocks.size());
@@ -110,10 +193,12 @@ QVariantList layoutTimedEventsForDay(const QVector<const EventItem *> &dayTimed,
             {"location", b.ev->location},
             {"color", b.ev->color},
             {"readOnly", b.ev->readOnly},
+            {"rsvp", b.ev->rsvp},
             {"startMinutes", b.startMin},
             {"endMinutes", b.endMin},
-            {"col", b.col},
-            {"colCount", b.colCount},
+            {"leftFrac", b.left},
+            {"widthFrac", b.width},
+            {"coveredFrac", b.coveredWidth},
         });
     }
     return result;
@@ -145,6 +230,7 @@ QVariant AgendaModel::data(const QModelIndex &index, int role) const {
     case LocationRole: return r.location;
     case CalendarSlugRole: return r.calendarSlug;
     case ReadOnlyRole: return r.readOnly;
+    case RsvpRole: return r.rsvp;
     }
     return {};
 }
@@ -164,6 +250,7 @@ QHash<int, QByteArray> AgendaModel::roleNames() const {
         {LocationRole, "location"},
         {CalendarSlugRole, "calendarSlug"},
         {ReadOnlyRole, "readOnly"},
+        {RsvpRole, "rsvp"},
     };
 }
 
@@ -216,6 +303,7 @@ void AgendaModel::rebuild(const QVector<EventItem> &events, const QDate &rangeSt
             row.location = ev->location;
             row.calendarSlug = ev->calendarSlug;
             row.readOnly = ev->readOnly;
+            row.rsvp = ev->rsvp;
             nextRows.push_back(row);
         }
     }
@@ -262,6 +350,7 @@ QVariant MonthGridModel::data(const QModelIndex &index, int role) const {
     case AllEventsRole: return c.allEvents;
     case OverflowCountRole: return c.overflowCount;
     case HasEventsRole: return !c.allEvents.isEmpty();
+    case DotColorsRole: return c.dotColors;
     }
     return {};
 }
@@ -279,6 +368,7 @@ QHash<int, QByteArray> MonthGridModel::roleNames() const {
         {AllEventsRole, "allEvents"},
         {OverflowCountRole, "overflowCount"},
         {HasEventsRole, "hasEvents"},
+        {DotColorsRole, "dotColors"},
     };
 }
 
@@ -337,10 +427,15 @@ void MonthGridModel::rebuild(
                 {"timeLabel", ev->isAllDay ? QString() : ev->startTimeLabel},
                 {"color", ev->color},
                 {"isAllDay", ev->isAllDay},
+                {"rsvp", ev->rsvp},
             };
             cell.allEvents.append(m);
             if (idx < kMaxVisible)
                 cell.visibleEvents.append(m);
+            if (ev->rsvp != QStringLiteral("declined") && !ev->color.isEmpty()
+                && cell.dotColors.size() < 4 && !cell.dotColors.contains(ev->color)) {
+                cell.dotColors.append(ev->color);
+            }
         }
         cell.overflowCount = std::max(0, static_cast<int>(dayEvents.size()) - kMaxVisible);
         nextCells.push_back(std::move(cell));
@@ -478,6 +573,7 @@ QVariant MonthWeekModel::data(const QModelIndex &idx, int role) const {
                         {"color", ev.color},
                         {"isAllDay", ev.isAllDay},
                         {"readOnly", ev.readOnly},
+                        {"rsvp", ev.rsvp},
                     });
                 }
             }
@@ -584,6 +680,7 @@ void WeekModel::rebuild(
                     {"summary", cleanSingleLine(ev.summary)},
                     {"color", ev.color},
                     {"readOnly", ev.readOnly},
+                    {"rsvp", ev.rsvp},
                 });
             } else {
                 timed.push_back(&ev);
@@ -717,11 +814,17 @@ QVariant SearchModel::data(const QModelIndex &index, int role) const {
     case EventKeyRole: return e.key;
     case SummaryRole: return cleanSingleLine(e.summary);
     case DateKeyRole: return e.startDateStr;
-    case DateLabelRole: return QLocale().toString(e.startDate, QStringLiteral("ddd, MMM d yyyy"));
+    case DateLabelRole: {
+        const QLocale loc;
+        const bool sameYear = e.startDate.year() == QDate::currentDate().year();
+        return loc.toString(e.startDate, sameYear ? QStringLiteral("ddd, d MMM") : QStringLiteral("ddd, d MMM yyyy"));
+    }
     case TimeLabelRole: return e.isAllDay ? QStringLiteral("All day") : e.startTimeLabel;
     case ColorRole: return e.color;
     case LocationRole: return e.location;
     case CalendarNameRole: return e.calendarName;
+    case RsvpRole: return e.rsvp;
+    case IsAllDayRole: return e.isAllDay;
     }
     return {};
 }
@@ -736,6 +839,8 @@ QHash<int, QByteArray> SearchModel::roleNames() const {
         {ColorRole, "eventColor"},
         {LocationRole, "location"},
         {CalendarNameRole, "calendarName"},
+        {RsvpRole, "rsvp"},
+        {IsAllDayRole, "isAllDay"},
     };
 }
 

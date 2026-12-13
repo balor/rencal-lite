@@ -362,7 +362,7 @@ Item {
                                         Rectangle {
                                             Layout.preferredWidth: cell.isToday ? 22 : Math.max(18, dayNumLbl.implicitWidth + 4)
                                             Layout.preferredHeight: 20
-                                            radius: cell.isToday ? 10 : Math.min(4, theme.radius)
+                                            radius: 0
                                             color: cell.isToday ? root.todayColor : "transparent"
 
                                             Label {
@@ -389,32 +389,46 @@ Item {
                                             readonly property bool isSel: backend.selectedEventKey === modelData.key
                                             readonly property bool isMoving: root.dragKind === "move" && root.dragEventKey === modelData.key
                                             readonly property bool canDrag: !modelData.readOnly
+                                            readonly property string rsvp: modelData.rsvp || ""
+                                            readonly property bool isDeclined: rsvp === "declined"
+                                            readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
+                                            readonly property color evColor: modelData.color || theme.accent
 
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: 19
                                             clip: true
-                                            opacity: isMoving ? 0.35 : 1.0
-                                            radius: Math.min(4, theme.radius)
+                                            opacity: isMoving ? 0.35 : (isUnconfirmed ? 0.5 : 1.0)
+                                            radius: 0
                                             color: modelData.isAllDay
-                                                ? Qt.alpha(modelData.color || theme.accent, evMouse.containsMouse || isSel ? 0.36 : 0.24)
+                                                ? (isUnconfirmed
+                                                    ? "transparent"
+                                                    : Qt.tint(theme.background, Qt.alpha(evColor, evMouse.containsMouse || isSel ? 0.36 : 0.24)))
                                                 : (isSel
-                                                    ? Qt.alpha(modelData.color || theme.accent, 0.28)
+                                                    ? Qt.alpha(evColor, 0.28)
                                                     : (evMouse.containsMouse ? root.hoverBg : "transparent"))
-                                            border.width: isSel ? 1 : 0
-                                            border.color: modelData.color || theme.accent
+                                            border.width: !isUnconfirmed && isSel ? 1 : 0
+                                            border.color: evColor
+
+                                            DashedBorder {
+                                                visible: evPill.modelData.isAllDay && evPill.isUnconfirmed
+                                                anchors.fill: parent
+                                                borderColor: evPill.evColor
+                                            }
 
                                             RowLayout {
                                                 anchors.fill: parent
                                                 anchors.leftMargin: 4
                                                 anchors.rightMargin: 4
-                                                spacing: 4
+                                                spacing: 5
 
                                                 Rectangle {
                                                     visible: !evPill.modelData.isAllDay
-                                                    Layout.preferredWidth: 6
-                                                    Layout.preferredHeight: 6
-                                                    radius: 3
-                                                    color: evPill.modelData.color || theme.accent
+                                                    Layout.preferredWidth: 5
+                                                    Layout.preferredHeight: 5
+                                                    radius: 0
+                                                    color: evPill.isUnconfirmed ? "transparent" : evPill.evColor
+                                                    border.width: evPill.isUnconfirmed ? 1 : 0
+                                                    border.color: evPill.evColor
                                                 }
 
                                                 Label {
@@ -422,6 +436,7 @@ Item {
                                                     text: evPill.modelData.summary
                                                     font.pixelSize: 11
                                                     font.weight: evPill.modelData.isAllDay ? Font.Medium : Font.Normal
+                                                    font.strikeout: evPill.isDeclined
                                                     color: theme.foreground
                                                     maximumLineCount: 1
                                                     elide: Text.ElideRight
@@ -431,6 +446,7 @@ Item {
                                                     visible: evPill.modelData.timeLabel !== ""
                                                     text: evPill.modelData.timeLabel
                                                     font.pixelSize: 10
+                                                    font.strikeout: evPill.isDeclined
                                                     color: root.mutedColor
                                                 }
                                             }
@@ -531,7 +547,7 @@ Item {
                 width: Math.min(200, floatLbl.implicitWidth + 22)
                 height: 24
                 z: 30
-                radius: Math.min(4, theme.radius)
+                radius: 0
                 color: Qt.tint(theme.background, Qt.alpha(root.dragColor || theme.accent, 0.35))
                 border.width: 1
                 border.color: root.dragColor || theme.accent

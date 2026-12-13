@@ -12,7 +12,7 @@ Dialog {
     padding: 18
     header: null
     footer: null
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
 
     property bool editMode: false
     property bool isCreating: false
@@ -26,7 +26,11 @@ Dialog {
         color: dlg.popoverBg
         border.color: dlg.borderColor
         border.width: 1
-        radius: theme.radius
+        radius: 0
+    }
+
+    Overlay.modal: Rectangle {
+        color: Qt.rgba(0, 0, 0, 0.5)
     }
 
     function openForView(ev) {
@@ -155,7 +159,7 @@ Dialog {
                 Rectangle {
                     Layout.preferredWidth: 10
                     Layout.preferredHeight: 10
-                    radius: 5
+                    radius: 0
                     color: dlg.currentEvent.color || theme.accent
                 }
 
@@ -317,9 +321,9 @@ Dialog {
                 font.pixelSize: 13
                 model: backend.writableCalendars
                 textRole: "name"
-                Material.roundedScale: theme.radius
+                Material.roundedScale: Material.NotRounded
                 background: Rectangle {
-                    radius: Math.min(4, theme.radius)
+                    radius: 0
                     color: Qt.alpha(theme.foreground, 0.05)
                     border.width: 1
                     border.color: dlg.borderColor
@@ -376,7 +380,7 @@ Dialog {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 84
-                radius: Math.min(4, theme.radius)
+                radius: 0
                 color: Qt.alpha(theme.foreground, 0.05)
                 border.width: 1
                 border.color: descArea.activeFocus ? theme.accent : dlg.borderColor
