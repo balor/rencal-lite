@@ -149,6 +149,7 @@ struct SnapshotDto {
     time_format: String,
     default_calendar: Option<String>,
     first_day_of_week: String,
+    default_view: String,
     show_week_numbers: bool,
     groups: BTreeMap<String, Vec<String>>,
     viewer_tzid: String,
@@ -641,6 +642,11 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         .and_then(|v| v.as_str())
         .unwrap_or("monday")
         .to_string();
+    let default_view = match rtable.get("default_view").and_then(|v| v.as_str()) {
+        Some("month") => "month".to_string(),
+        Some("day") => "day".to_string(),
+        _ => "week".to_string(),
+    };
     let show_week_numbers = rtable
         .get("show_week_numbers")
         .and_then(|v| v.as_bool())
@@ -654,6 +660,7 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         time_format,
         default_calendar,
         first_day_of_week,
+        default_view,
         show_week_numbers,
         groups,
         viewer_tzid,
@@ -1147,6 +1154,29 @@ pub extern "C" fn rencal_bridge_set_first_day_of_week(
     }
     let mut table = load_rencal_table(&bridge.rencal_config_path);
     table.insert("first_day_of_week".to_string(), toml::Value::String(day_str));
+    match save_rencal_table(&bridge.rencal_config_path, &table) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_default_view(
+    bridge: *mut RencalBridge,
+    view: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(view_str) = cstr_opt(view) else {
+        return err_json("missing view");
+    };
+    if !matches!(view_str.as_str(), "month" | "week" | "day") {
+        return err_json("expected month, week, or day");
+    }
+    let mut table = load_rencal_table(&bridge.rencal_config_path);
+    table.insert("default_view".to_string(), toml::Value::String(view_str));
     match save_rencal_table(&bridge.rencal_config_path, &table) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e),

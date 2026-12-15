@@ -274,7 +274,20 @@ void Backend::loadSnapshotAndEvents() {
             m_timeFormat = data.value("time_format").toString(QStringLiteral("24h"));
             m_defaultCalendar = data.value("default_calendar").toString();
             m_firstDayOfWeek = data.value("first_day_of_week").toString(QStringLiteral("monday"));
+            m_defaultView = data.value("default_view").toString(QStringLiteral("week"));
             m_viewerTzid = data.value("viewer_tzid").toString();
+
+            if (!m_initialViewApplied) {
+                m_initialViewApplied = true;
+                const int targetMode = (m_defaultView == QStringLiteral("month"))
+                    ? MonthView
+                    : (m_defaultView == QStringLiteral("day") ? DayView : WeekView);
+                if (m_viewMode != targetMode) {
+                    m_viewMode = targetMode;
+                    emit viewModeChanged();
+                    emit headerTitleChanged();
+                }
+            }
 
             m_groups.clear();
             const QJsonObject groupsObj = data.value("groups").toObject();
@@ -954,6 +967,29 @@ void Backend::setFirstDayOfWeek(const QString &day) {
     m_pool.start(new FnTask([this, bytes] {
         QString err;
         parseBridgeJson(rencal_bridge_set_first_day_of_week(m_bridge, bytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setDefaultView(const QString &view) {
+    if (!m_bridge)
+        return;
+    if (view != QStringLiteral("month") && view != QStringLiteral("week") && view != QStringLiteral("day"))
+        return;
+    const int targetMode = (view == QStringLiteral("month"))
+        ? MonthView
+        : (view == QStringLiteral("day") ? DayView : WeekView);
+    setViewMode(targetMode);
+    if (view == m_defaultView)
+        return;
+    m_defaultView = view;
+    emit settingsChanged();
+    const QByteArray bytes = view.toUtf8();
+    m_pool.start(new FnTask([this, bytes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_default_view(m_bridge, bytes.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
         }, Qt::QueuedConnection);

@@ -33,6 +33,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(QString timeFormat READ timeFormat NOTIFY settingsChanged)
     Q_PROPERTY(QString firstDayOfWeek READ firstDayOfWeek NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultView READ defaultView NOTIFY settingsChanged)
     Q_PROPERTY(QString calendarDir READ calendarDir NOTIFY settingsChanged)
     Q_PROPERTY(QString viewerTzid READ viewerTzid NOTIFY settingsChanged)
     Q_PROPERTY(QStringList weekdayLabels READ weekdayLabels NOTIFY settingsChanged)
@@ -76,6 +77,7 @@ public:
 
     QString timeFormat() const { return m_timeFormat; }
     QString firstDayOfWeek() const { return m_firstDayOfWeek; }
+    QString defaultView() const { return m_defaultView; }
     QString calendarDir() const { return m_calendarDir; }
     QString viewerTzid() const { return m_viewerTzid; }
     QStringList weekdayLabels() const;
@@ -128,6 +130,7 @@ public:
     Q_INVOKABLE void createLocalCalendar(const QString &name, const QString &color);
     Q_INVOKABLE void setTimeFormat(const QString &fmt);
     Q_INVOKABLE void setFirstDayOfWeek(const QString &day);
+    Q_INVOKABLE void setDefaultView(const QString &view);
     Q_INVOKABLE void openExternalUrl(const QString &url);
 
     // Used by unit tests to wait for pending worker jobs cleanly.
@@ -168,7 +171,8 @@ private:
     QDate m_visibleMonthDate = QDate::currentDate();
     QDate m_loadedStart;
     QDate m_loadedEnd;
-    int m_viewMode = MonthView;
+    int m_viewMode = WeekView;
+    bool m_initialViewApplied = false;
     bool m_sidebarVisible = true;
     QString m_selectedEventKey;
 
@@ -180,6 +184,7 @@ private:
 
     QString m_timeFormat = QStringLiteral("24h");
     QString m_firstDayOfWeek = QStringLiteral("monday");
+    QString m_defaultView = QStringLiteral("week");
     QString m_calendarDir;
     QString m_defaultCalendar;
     QString m_viewerTzid;

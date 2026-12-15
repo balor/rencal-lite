@@ -315,6 +315,7 @@ private slots:
         QVERIFY(foundTodayInRow);
 
         QSignalSpy resetSpy(mwModel, &QAbstractItemModel::modelReset);
+        backend.setViewMode(Backend::MonthView);
         backend.onMonthScrollChanged("2027-02-15");
         backend.waitForIdle();
         QVERIFY(backend.headerTitle().contains("2027"));
@@ -588,14 +589,14 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // Switch Month -> Week -> Day -> Month via keyboard shortcuts.
+        // Defaults to Week view, and switches Month -> Week -> Day via keyboard shortcuts.
+        QCOMPARE(backend.viewMode(), static_cast<int>(Backend::WeekView));
+        QTest::keyClick(window, Qt::Key_M);
         QCOMPARE(backend.viewMode(), static_cast<int>(Backend::MonthView));
         QTest::keyClick(window, Qt::Key_W);
         QCOMPARE(backend.viewMode(), static_cast<int>(Backend::WeekView));
         QTest::keyClick(window, Qt::Key_D);
         QCOMPARE(backend.viewMode(), static_cast<int>(Backend::DayView));
-        QTest::keyClick(window, Qt::Key_M);
-        QCOMPARE(backend.viewMode(), static_cast<int>(Backend::MonthView));
 
         // Toggle sidebar with Ctrl+B.
         QVERIFY(backend.sidebarVisible());
@@ -620,6 +621,34 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void backendPersistsDefaultView() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        {
+            Backend backend(caldirCfg, rencalCfg);
+            backend.waitForIdle();
+            QCOMPARE(backend.defaultView(), QString("week"));
+            QCOMPARE(backend.viewMode(), static_cast<int>(Backend::WeekView));
+
+            backend.setDefaultView("day");
+            backend.waitForIdle();
+            QCOMPARE(backend.defaultView(), QString("day"));
+            QCOMPARE(backend.viewMode(), static_cast<int>(Backend::DayView));
+        }
+
+        {
+            Backend reloaded(caldirCfg, rencalCfg);
+            reloaded.waitForIdle();
+            QCOMPARE(reloaded.defaultView(), QString("day"));
+            QCOMPARE(reloaded.viewMode(), static_cast<int>(Backend::DayView));
+        }
     }
 };
 

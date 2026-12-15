@@ -434,6 +434,39 @@ Popup {
                             }
                         }
 
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Default view")
+                                font.pixelSize: 13
+                                color: theme.foreground
+                            }
+
+                            RenButton {
+                                text: qsTr("Month")
+                                variant: backend.defaultView === "month" ? "active" : "secondary"
+                                uppercase: true
+                                onClicked: backend.setDefaultView("month")
+                            }
+
+                            RenButton {
+                                text: qsTr("Week")
+                                variant: backend.defaultView === "week" ? "active" : "secondary"
+                                uppercase: true
+                                onClicked: backend.setDefaultView("week")
+                            }
+
+                            RenButton {
+                                text: qsTr("Day")
+                                variant: backend.defaultView === "day" ? "active" : "secondary"
+                                uppercase: true
+                                onClicked: backend.setDefaultView("day")
+                            }
+                        }
+
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
