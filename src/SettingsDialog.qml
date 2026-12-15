@@ -16,7 +16,7 @@ Popup {
     rightPadding: 1
     Material.roundedScale: Material.NotRounded
 
-    property int tabIndex: 0
+    property int tabIndex: 2
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
@@ -67,9 +67,9 @@ Popup {
 
                     Repeater {
                         model: [
-                            { idx: 0, label: qsTr("Calendars") },
-                            { idx: 1, label: qsTr("Accounts") },
                             { idx: 2, label: qsTr("General") },
+                            { idx: 1, label: qsTr("Accounts") },
+                            { idx: 0, label: qsTr("Calendars") },
                         ]
                         delegate: Rectangle {
                             id: navItem
