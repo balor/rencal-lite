@@ -26,6 +26,14 @@ char *rencal_bridge_list_events(
     const char *start_iso,
     const char *end_iso);
 
+// Fast visible-window pass: serves immediately from warm disk cache, or on cold start
+// parses only priority `.ics` files (recurring + dates near the visible window) in parallel.
+char *rencal_bridge_list_events_fast(
+    RencalBridge *bridge,
+    const char *slugs_json,
+    const char *start_iso,
+    const char *end_iso);
+
 char *rencal_bridge_search_events(
     RencalBridge *bridge,
     const char *slugs_json,

@@ -1,89 +1,27 @@
+mod cache;
+
+use cache::PersistentEventCache;
 use caldir_core::{
     Caldir, CalendarConfig, DateRange, Event, EventChange, EventInstanceId, EventTime,
     ParticipationStatus, ProviderRegistry, Status, TimeFormat, expand_in_range,
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use futures_util::{StreamExt, stream};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const SYNC_CONCURRENCY: usize = 8;
 const MASS_DELETE_THRESHOLD: u32 = 10;
 
-#[derive(Default)]
-struct CacheSlot {
-    parsing: Mutex<()>,
-    generation: AtomicU64,
-    events: RwLock<Option<Arc<Vec<Event>>>>,
-}
-
-#[derive(Default)]
-struct EventCache {
-    slots: RwLock<HashMap<String, Arc<CacheSlot>>>,
-}
-
-impl EventCache {
-    fn get_or_parse<E>(
-        &self,
-        slug: &str,
-        parse: impl FnOnce() -> Result<Vec<Event>, E>,
-    ) -> Result<Arc<Vec<Event>>, E> {
-        let slot = self.slot(slug);
-        if let Some(hit) = slot.events.read().clone() {
-            return Ok(hit);
-        }
-
-        let _guard = slot.parsing.lock();
-        if let Some(hit) = slot.events.read().clone() {
-            return Ok(hit);
-        }
-
-        let generation = slot.generation.load(Ordering::Acquire);
-        let parsed = Arc::new(parse()?);
-        let mut events = slot.events.write();
-        if slot.generation.load(Ordering::Acquire) != generation {
-            return Ok(parsed);
-        }
-        *events = Some(parsed.clone());
-        Ok(parsed)
-    }
-
-    fn invalidate(&self, slug: &str) {
-        if let Some(slot) = self.slots.read().get(slug).cloned() {
-            slot.generation.fetch_add(1, Ordering::AcqRel);
-            *slot.events.write() = None;
-        }
-    }
-
-    fn invalidate_all(&self) {
-        let slots: Vec<_> = self.slots.read().values().cloned().collect();
-        for slot in slots {
-            slot.generation.fetch_add(1, Ordering::AcqRel);
-            *slot.events.write() = None;
-        }
-    }
-
-    fn slot(&self, slug: &str) -> Arc<CacheSlot> {
-        if let Some(slot) = self.slots.read().get(slug).cloned() {
-            return slot;
-        }
-        self.slots
-            .write()
-            .entry(slug.to_owned())
-            .or_default()
-            .clone()
-    }
-}
-
 pub struct RencalBridge {
     caldir: RwLock<Caldir>,
     rencal_config_path: PathBuf,
-    cache: EventCache,
+    cache: PersistentEventCache,
     rt: tokio::runtime::Runtime,
 }
 
@@ -510,15 +448,15 @@ fn build_event_times(input: &CreateOrUpdateEventInput) -> Result<(EventTime, Eve
 }
 
 impl RencalBridge {
-    fn events_for_slug(&self, slug: &str) -> Result<Arc<Vec<Event>>, String> {
-        let cal = {
-            let guard = self.caldir.read();
-            guard.calendar(slug).map_err(|e| format!("{e}"))?
-        };
-        self.cache.get_or_parse(slug, || {
-            let loaded = cal.events().map_err(|e| format!("{e}"))?;
-            Ok(loaded.into_iter().map(|ce| ce.event().clone()).collect())
-        })
+    fn calendar_dirs_for(&self, slugs: &[String]) -> Vec<(String, PathBuf)> {
+        let guard = self.caldir.read();
+        let mut out = Vec::with_capacity(slugs.len());
+        for slug in slugs {
+            if let Ok(cal) = guard.calendar(slug) {
+                out.push((slug.clone(), cal.path().to_path_buf()));
+            }
+        }
+        out
     }
 
     fn calendar_meta_map(&self) -> HashMap<String, (String, bool, Option<String>)> {
@@ -537,6 +475,59 @@ impl RencalBridge {
         }
         map
     }
+
+    fn expand_events_parallel(
+        &self,
+        slugs: &[String],
+        events_by_slug: &HashMap<String, Arc<Vec<Event>>>,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+    ) -> Vec<EventDto> {
+        let use_24h = matches!(self.caldir.read().config().time_format(), TimeFormat::H24);
+        let meta = self.calendar_meta_map();
+
+        let mut out: Vec<EventDto> = slugs
+            .par_iter()
+            .flat_map(|slug| {
+                let Some(parsed) = events_by_slug.get(slug) else {
+                    return Vec::new();
+                };
+                let (color, read_only, cal_email) = meta
+                    .get(slug)
+                    .cloned()
+                    .unwrap_or_else(|| (fallback_color(slug), false, None));
+
+                let recurring_uids: HashMap<&str, bool> = parsed
+                    .iter()
+                    .filter(|e| e.recurrence.is_some())
+                    .map(|e| (e.uid.as_str(), true))
+                    .collect();
+
+                let mut cal_out = Vec::new();
+                for ev in expand_in_range(parsed.iter().cloned(), range_start, range_end) {
+                    if ev.status == Status::Cancelled {
+                        continue;
+                    }
+                    let is_rec = ev.recurrence.is_some()
+                        || ev.recurrence_id.is_some()
+                        || recurring_uids.contains_key(ev.uid.as_str());
+                    cal_out.push(to_event_dto(
+                        &ev,
+                        slug,
+                        &color,
+                        cal_email.as_deref(),
+                        read_only,
+                        is_rec,
+                        use_24h,
+                    ));
+                }
+                cal_out
+            })
+            .collect();
+
+        out.sort_by_key(|e| (e.start_ms, !e.is_all_day, e.summary.clone()));
+        out
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -545,7 +536,9 @@ pub extern "C" fn rencal_bridge_init(
     rencal_config_path: *const c_char,
     extra_provider_dir: *const c_char,
 ) -> *mut RencalBridge {
-    let caldir_res = match cstr_opt(caldir_config_path) {
+    let custom_caldir = cstr_opt(caldir_config_path);
+    let isolated = custom_caldir.is_some();
+    let caldir_res = match custom_caldir {
         Some(path) => Caldir::load_from(PathBuf::from(path)),
         None => Caldir::load(),
     };
@@ -564,6 +557,12 @@ pub extern "C" fn rencal_bridge_init(
         .map(PathBuf::from)
         .unwrap_or_else(default_rencal_config_path);
 
+    let cache_path = PersistentEventCache::resolve_cache_path(
+        &caldir.config().data_dir(),
+        &rencal_path,
+        isolated,
+    );
+
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(4)
@@ -575,7 +574,7 @@ pub extern "C" fn rencal_bridge_init(
     Box::into_raw(Box::new(RencalBridge {
         caldir: RwLock::new(caldir),
         rencal_config_path: rencal_path,
-        cache: EventCache::default(),
+        cache: PersistentEventCache::new(cache_path),
         rt,
     }))
 }
@@ -701,45 +700,53 @@ pub extern "C" fn rencal_bridge_list_events(
         Err(e) => return err_json(format!("invalid end_iso: {e}")),
     };
 
-    let use_24h = matches!(bridge.caldir.read().config().time_format(), TimeFormat::H24);
-    let meta = bridge.calendar_meta_map();
+    let cal_dirs = bridge.calendar_dirs_for(&slugs);
+    let events_by_slug = bridge.cache.reconcile_and_get(&cal_dirs);
+    let out = bridge.expand_events_parallel(&slugs, &events_by_slug, range_start, range_end);
+    ok_json(out)
+}
 
-    let mut out = Vec::new();
-    for slug in &slugs {
-        let Ok(parsed) = bridge.events_for_slug(slug) else {
-            continue;
-        };
-        let (color, read_only, cal_email) = meta
-            .get(slug)
-            .cloned()
-            .unwrap_or_else(|| (fallback_color(slug), false, None));
-
-        let recurring_uids: HashMap<String, bool> = parsed
-            .iter()
-            .filter(|e| e.recurrence.is_some())
-            .map(|e| (e.uid.as_str().to_string(), true))
-            .collect();
-
-        for ev in expand_in_range(parsed.iter().cloned(), range_start, range_end) {
-            if ev.status == Status::Cancelled {
-                continue;
-            }
-            let is_rec = ev.recurrence.is_some()
-                || ev.recurrence_id.is_some()
-                || recurring_uids.contains_key(ev.uid.as_str());
-            out.push(to_event_dto(
-                &ev,
-                slug,
-                &color,
-                cal_email.as_deref(),
-                read_only,
-                is_rec,
-                use_24h,
-            ));
-        }
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_list_events_fast(
+    bridge: *mut RencalBridge,
+    slugs_json: *const c_char,
+    start_iso: *const c_char,
+    end_iso: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
     }
+    let bridge = unsafe { &*bridge };
+    let Some(slugs_str) = cstr_opt(slugs_json) else {
+        return err_json("missing slugs_json");
+    };
+    let Some(start_str) = cstr_opt(start_iso) else {
+        return err_json("missing start_iso");
+    };
+    let Some(end_str) = cstr_opt(end_iso) else {
+        return err_json("missing end_iso");
+    };
 
-    out.sort_by_key(|e| (e.start_ms, !e.is_all_day, e.summary.clone()));
+    let slugs: Vec<String> = match serde_json::from_str(&slugs_str) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("invalid slugs_json: {e}")),
+    };
+    let range_start: DateTime<Utc> = match start_str.parse() {
+        Ok(dt) => dt,
+        Err(e) => return err_json(format!("invalid start_iso: {e}")),
+    };
+    let range_end: DateTime<Utc> = match end_str.parse() {
+        Ok(dt) => dt,
+        Err(e) => return err_json(format!("invalid end_iso: {e}")),
+    };
+
+    let cal_dirs = bridge.calendar_dirs_for(&slugs);
+    let events_by_slug = bridge.cache.list_fast(
+        &cal_dirs,
+        range_start.date_naive(),
+        range_end.date_naive(),
+    );
+    let out = bridge.expand_events_parallel(&slugs, &events_by_slug, range_start, range_end);
     ok_json(out)
 }
 
@@ -770,46 +777,53 @@ pub extern "C" fn rencal_bridge_search_events(
     let meta = bridge.calendar_meta_map();
     let now_ms = Utc::now().timestamp_millis();
 
-    let mut out = Vec::new();
-    for slug in &slugs {
-        let Ok(parsed) = bridge.events_for_slug(slug) else {
-            continue;
-        };
-        let (color, read_only, cal_email) = meta
-            .get(slug)
-            .cloned()
-            .unwrap_or_else(|| (fallback_color(slug), false, None));
+    let cal_dirs = bridge.calendar_dirs_for(&slugs);
+    let events_by_slug = bridge.cache.reconcile_and_get(&cal_dirs);
 
-        for ev in parsed.iter() {
-            if ev.status == Status::Cancelled {
-                continue;
+    let mut out: Vec<EventDto> = slugs
+        .par_iter()
+        .flat_map(|slug| {
+            let Some(parsed) = events_by_slug.get(slug) else {
+                return Vec::new();
+            };
+            let (color, read_only, cal_email) = meta
+                .get(slug)
+                .cloned()
+                .unwrap_or_else(|| (fallback_color(slug), false, None));
+
+            let mut hits = Vec::new();
+            for ev in parsed.iter() {
+                if ev.status == Status::Cancelled {
+                    continue;
+                }
+                let summary_hit = ev
+                    .summary
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query_str);
+                let location_hit = ev
+                    .location
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query_str);
+                if summary_hit || location_hit {
+                    let is_rec = ev.recurrence.is_some() || ev.recurrence_id.is_some();
+                    hits.push(to_event_dto(
+                        ev,
+                        slug,
+                        &color,
+                        cal_email.as_deref(),
+                        read_only,
+                        is_rec,
+                        use_24h,
+                    ));
+                }
             }
-            let summary_hit = ev
-                .summary
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase()
-                .contains(&query_str);
-            let location_hit = ev
-                .location
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase()
-                .contains(&query_str);
-            if summary_hit || location_hit {
-                let is_rec = ev.recurrence.is_some() || ev.recurrence_id.is_some();
-                out.push(to_event_dto(
-                    ev,
-                    slug,
-                    &color,
-                    cal_email.as_deref(),
-                    read_only,
-                    is_rec,
-                    use_24h,
-                ));
-            }
-        }
-    }
+            hits
+        })
+        .collect();
 
     out.sort_by_key(|e| (e.start_ms - now_ms).unsigned_abs());
     out.truncate(100);
@@ -854,7 +868,7 @@ pub extern "C" fn rencal_bridge_create_event(
         Err(e) => return err_json(format!("{e}")),
     };
 
-    bridge.cache.invalidate(&input.calendar_slug);
+    bridge.cache.mark_stale(Some(&input.calendar_slug));
     let use_24h = matches!(bridge.caldir.read().config().time_format(), TimeFormat::H24);
     let color = calendar
         .color()
@@ -924,7 +938,7 @@ pub extern "C" fn rencal_bridge_update_event(
         if let Err(e) = res {
             return err_json(format!("{e}"));
         }
-        bridge.cache.invalidate(&input.calendar_slug);
+        bridge.cache.mark_stale(Some(&input.calendar_slug));
         return ok_json(true);
     }
 
@@ -957,13 +971,13 @@ pub extern "C" fn rencal_bridge_update_event(
         if let Err(e) = existing.delete() {
             return err_json(format!("{e}"));
         }
-        bridge.cache.invalidate(&input.calendar_slug);
-        bridge.cache.invalidate(new_slug);
+        bridge.cache.mark_stale(Some(&input.calendar_slug));
+        bridge.cache.mark_stale(Some(new_slug));
     } else {
         if let Err(e) = existing.update(updated) {
             return err_json(format!("{e}"));
         }
-        bridge.cache.invalidate(&input.calendar_slug);
+        bridge.cache.mark_stale(Some(&input.calendar_slug));
     }
 
     ok_json(true)
@@ -1005,7 +1019,7 @@ pub extern "C" fn rencal_bridge_delete_event(
 
     match res {
         Ok(()) => {
-            bridge.cache.invalidate(&slug);
+            bridge.cache.mark_stale(Some(&slug));
             ok_json(true)
         }
         Err(e) => err_json(e),
@@ -1043,7 +1057,7 @@ pub extern "C" fn rencal_bridge_sync(bridge: *mut RencalBridge) -> *mut c_char {
                     })?;
 
                     let pulled = connection.apply_incoming_diff(&diff);
-                    cache.invalidate(&slug);
+                    cache.mark_stale(Some(&slug));
                     pulled.map_err(|e| SyncFailureDto {
                         calendar_slug: Some(slug.clone()),
                         message: format!("{e}"),
@@ -1057,7 +1071,7 @@ pub extern "C" fn rencal_bridge_sync(bridge: *mut RencalBridge) -> *mut c_char {
                             .count() as u32;
                         if delete_count < MASS_DELETE_THRESHOLD {
                             let pushed = connection.apply_outgoing_diff(&diff).await;
-                            cache.invalidate(&slug);
+                            cache.mark_stale(Some(&slug));
                             pushed.map_err(|e| SyncFailureDto {
                                 calendar_slug: Some(slug.clone()),
                                 message: format!("{e}"),
@@ -1220,8 +1234,8 @@ pub extern "C" fn rencal_bridge_invalidate_cache(
     }
     let bridge = unsafe { &*bridge };
     match cstr_opt(calendar_slug) {
-        Some(slug) => bridge.cache.invalidate(&slug),
-        None => bridge.cache.invalidate_all(),
+        Some(slug) => bridge.cache.mark_stale(Some(&slug)),
+        None => bridge.cache.mark_stale(None),
     }
 }
 

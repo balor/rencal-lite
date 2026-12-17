@@ -22,6 +22,7 @@ add_custom_command(
   DEPENDS
     "${RUST_BRIDGE_DIR}/Cargo.toml"
     "${RUST_BRIDGE_DIR}/src/lib.rs"
+    "${RUST_BRIDGE_DIR}/src/cache.rs"
   COMMENT "Building Rust caldir-core bridge staticlib"
 )
 add_custom_target(rencal_rust_bridge DEPENDS "${RUST_BRIDGE_LIB}")

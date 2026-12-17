@@ -156,6 +156,7 @@ signals:
 
 private:
     void loadSnapshotAndEvents();
+    void loadVisibleEventsFast();
     void loadEventsForRange(const QDate &centerDate);
     void loadEventsForCurrentRange();
     void rebuildViews();

@@ -122,6 +122,12 @@ Backend::~Backend() {
 }
 
 void Backend::waitForIdle() {
+    for (int i = 0; i < 8; ++i) {
+        m_pool.waitForDone();
+        QCoreApplication::processEvents();
+        if (m_pool.activeThreadCount() == 0 && !m_loading)
+            break;
+    }
     m_pool.waitForDone();
     QCoreApplication::processEvents();
 }
@@ -347,6 +353,90 @@ void Backend::loadSnapshotAndEvents() {
             emit settingsChanged();
             emit calendarsChanged();
 
+            if (m_initialLoading)
+                loadVisibleEventsFast();
+            else
+                loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::loadVisibleEventsFast() {
+    if (!m_bridge)
+        return;
+
+    const QDate anchor = (m_viewMode == MonthView && m_visibleMonthDate.isValid())
+        ? m_visibleMonthDate
+        : m_activeDate;
+    QDate rangeStart;
+    QDate rangeEnd;
+    if (m_viewMode == DayView) {
+        rangeStart = anchor.addDays(-1);
+        rangeEnd = anchor.addDays(2);
+    } else if (m_viewMode == MonthView) {
+        const QDate monthStart(anchor.year(), anchor.month(), 1);
+        rangeStart = monthStart.addDays(-7);
+        rangeEnd = monthStart.addMonths(1).addDays(8);
+    } else {
+        const int offset = weekStartsMonday() ? (anchor.dayOfWeek() - 1) : (anchor.dayOfWeek() % 7);
+        const QDate weekStart = anchor.addDays(-offset);
+        rangeStart = weekStart.addDays(-1);
+        rangeEnd = weekStart.addDays(8);
+    }
+
+    const QStringList slugs = visibleSlugs();
+    const quint64 gen = ++m_loadGeneration;
+
+    QHash<QString, QString> calNames;
+    for (const CalendarInfo &c : m_calendars)
+        calNames.insert(c.slug, c.name);
+
+    m_loading = true;
+    emit loadingChanged();
+
+    const QByteArray slugsBytes = QJsonDocument(QJsonArray::fromStringList(slugs)).toJson(QJsonDocument::Compact);
+    const QByteArray startBytes = (rangeStart.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
+    const QByteArray endBytes = (rangeEnd.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
+
+    m_pool.start(new FnTask([this, slugsBytes, startBytes, endBytes, rangeStart, rangeEnd, calNames, gen] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_list_events_fast(
+                m_bridge,
+                slugsBytes.constData(),
+                startBytes.constData(),
+                endBytes.constData()),
+            &err);
+
+        QVector<EventItem> parsed;
+        if (err.isEmpty()) {
+            const QJsonArray arr = env.value("data").toArray();
+            parsed.reserve(arr.size());
+            for (const auto &v : arr)
+                parsed.push_back(EventItem::fromJson(v.toObject(), calNames));
+        }
+
+        QMetaObject::invokeMethod(this, [this, parsed = std::move(parsed), err, rangeStart, rangeEnd, gen] {
+            if (gen != m_loadGeneration)
+                return;
+            if (err.isEmpty()) {
+                setError({});
+                m_loadedStart = rangeStart;
+                m_loadedEnd = rangeEnd;
+                m_events = parsed;
+                m_eventByKey.clear();
+                m_eventByKey.reserve(m_events.size());
+                for (const EventItem &e : m_events)
+                    m_eventByKey.insert(e.key, e);
+
+                rebuildViews();
+                if (m_initialLoading) {
+                    m_initialLoading = false;
+                    emit initialLoadingChanged();
+                }
+                emit eventsLoaded();
+            }
+            // Follow up immediately with authoritative full reconcile + [-3, +4] month backfill.
             loadEventsForCurrentRange();
         }, Qt::QueuedConnection);
     }));

@@ -753,6 +753,84 @@ private slots:
             QCOMPARE(reloaded.viewMode(), static_cast<int>(Backend::DayView));
         }
     }
+
+    void diskCacheReconcilesExternalEditsAndDeletions() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+        const QString todayIso = QDate::currentDate().toString(Qt::ISODate);
+
+        {
+            Backend backend(caldirCfg, rencalCfg);
+            backend.waitForIdle();
+            backend.createLocalCalendar("Work", "#039be5");
+            QTRY_COMPARE(backend.calendarCount(), 1);
+            backend.waitForIdle();
+
+            backend.createEvent(QVariantMap{
+                {"calendarSlug", "work"},
+                {"summary", "Alpha Sync"},
+                {"isAllDay", false},
+                {"startDate", todayIso},
+                {"endDate", todayIso},
+                {"startMinutes", 10 * 60},
+                {"endMinutes", 11 * 60},
+            });
+            backend.waitForIdle();
+
+            backend.createEvent(QVariantMap{
+                {"calendarSlug", "work"},
+                {"summary", "Beta DeleteMe"},
+                {"isAllDay", false},
+                {"startDate", todayIso},
+                {"endDate", todayIso},
+                {"startMinutes", 12 * 60},
+                {"endMinutes", 13 * 60},
+            });
+            QTRY_COMPARE(backend.totalEventsLoaded(), 2);
+            backend.waitForIdle();
+        }
+
+        // Verify persistent binary index was written next to rencal.toml.
+        QVERIFY(QFile::exists(dir.filePath("rencal-index-v1.bin")));
+
+        // Externally modify Alpha's .ics and delete Beta's .ics while app is closed.
+        const QDir workDir(calData + "/work");
+        const QStringList icsFiles = workDir.entryList({"*.ics"}, QDir::Files);
+        QCOMPARE(icsFiles.size(), 2);
+        bool editedAlpha = false;
+        bool deletedBeta = false;
+        for (const QString &fname : icsFiles) {
+            const QString fullPath = workDir.filePath(fname);
+            QFile f(fullPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QByteArray content = f.readAll();
+            f.close();
+            if (content.contains("Alpha Sync")) {
+                content.replace("Alpha Sync", "Alpha External Edit");
+                QVERIFY(write(fullPath, content));
+                editedAlpha = true;
+            } else if (content.contains("Beta DeleteMe")) {
+                QVERIFY(QFile::remove(fullPath));
+                deletedBeta = true;
+            }
+        }
+        QVERIFY(editedAlpha);
+        QVERIFY(deletedBeta);
+
+        // Fresh Backend starts from warm disk cache and reconciles against disk with zero drift.
+        Backend reopened(caldirCfg, rencalCfg);
+        reopened.waitForIdle();
+        QTRY_COMPARE(reopened.totalEventsLoaded(), 1);
+
+        reopened.search("Alpha External Edit");
+        auto *searchModel = qobject_cast<QAbstractItemModel *>(reopened.searchModel());
+        QVERIFY(searchModel);
+        QTRY_COMPARE(searchModel->rowCount(), 1);
+    }
 };
 
 QTEST_MAIN(renCalTests)
