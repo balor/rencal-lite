@@ -1,8 +1,10 @@
 #include "backend.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -79,10 +81,16 @@ Backend::Backend(
     const QString providerDir = extraProviderDir.isEmpty() ? defaultExtraProviderDir() : extraProviderDir;
     const QByteArray provUtf8 = providerDir.toUtf8();
 
+    const bool profile = qEnvironmentVariableIsSet("RENCAL_PROFILE");
+    QElapsedTimer tInit;
+    if (profile) tInit.start();
+
     m_bridge = rencal_bridge_init(
         caldirConfigPath.isEmpty() ? nullptr : caldirUtf8.constData(),
         rencalConfigPath.isEmpty() ? nullptr : rencalUtf8.constData(),
         providerDir.isEmpty() ? nullptr : provUtf8.constData());
+
+    if (profile) qInfo().noquote() << QStringLiteral("[profile] bridge_init: %1 ms").arg(tInit.elapsed());
 
     m_watchDebounce.setSingleShot(true);
     m_watchDebounce.setInterval(300);
@@ -275,8 +283,12 @@ void Backend::loadSnapshotAndEvents() {
     emit loadingChanged();
 
     m_pool.start(new FnTask([this] {
+        const bool profile = qEnvironmentVariableIsSet("RENCAL_PROFILE");
+        QElapsedTimer t;
+        if (profile) t.start();
         QString err;
         const QJsonObject env = parseBridgeJson(rencal_bridge_get_snapshot(m_bridge), &err);
+        if (profile) qInfo().noquote() << QStringLiteral("[profile] get_snapshot: %1 ms").arg(t.elapsed());
         QMetaObject::invokeMethod(this, [this, env, err] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -399,6 +411,9 @@ void Backend::loadVisibleEventsFast() {
     const QByteArray endBytes = (rangeEnd.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
 
     m_pool.start(new FnTask([this, slugsBytes, startBytes, endBytes, rangeStart, rangeEnd, calNames, gen] {
+        const bool profile = qEnvironmentVariableIsSet("RENCAL_PROFILE");
+        QElapsedTimer t;
+        if (profile) t.start();
         QString err;
         const QJsonObject env = parseBridgeJson(
             rencal_bridge_list_events_fast(
@@ -407,6 +422,7 @@ void Backend::loadVisibleEventsFast() {
                 startBytes.constData(),
                 endBytes.constData()),
             &err);
+        if (profile) qInfo().noquote() << QStringLiteral("[profile] list_events_fast: %1 ms").arg(t.elapsed());
 
         QVector<EventItem> parsed;
         if (err.isEmpty()) {
@@ -469,6 +485,9 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
     const QByteArray endBytes = (rangeEnd.toString(Qt::ISODate) + QStringLiteral("T00:00:00Z")).toUtf8();
 
     m_pool.start(new FnTask([this, slugsBytes, startBytes, endBytes, rangeStart, rangeEnd, calNames, gen] {
+        const bool profile = qEnvironmentVariableIsSet("RENCAL_PROFILE");
+        QElapsedTimer t;
+        if (profile) t.start();
         QString err;
         const QJsonObject env = parseBridgeJson(
             rencal_bridge_list_events(
@@ -477,6 +496,7 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
                 startBytes.constData(),
                 endBytes.constData()),
             &err);
+        if (profile) qInfo().noquote() << QStringLiteral("[profile] list_events_full: %1 ms").arg(t.elapsed());
 
         QVector<EventItem> parsed;
         if (err.isEmpty()) {

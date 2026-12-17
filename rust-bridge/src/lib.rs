@@ -447,31 +447,69 @@ fn build_event_times(input: &CreateOrUpdateEventInput) -> Result<(EventTime, Eve
     }
 }
 
+struct FastCalInfo {
+    slug: String,
+    config: Option<CalendarConfig>,
+}
+
+/// Reads calendar directories and `.caldir/config.toml` directly without invoking
+/// `Calendar::load` (which parses all `.caldir/state/bases/*.ics` sync-base files).
+fn list_calendar_configs_fast(data_dir: &Path) -> Vec<FastCalInfo> {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || !path.is_dir() {
+            continue;
+        }
+        let cfg_path = path.join(".caldir").join("config.toml");
+        let config = CalendarConfig::load_optional(&cfg_path).ok().flatten();
+        out.push(FastCalInfo { slug: name, config });
+    }
+    out.sort_by(|a, b| a.slug.cmp(&b.slug));
+    out
+}
+
 impl RencalBridge {
     fn calendar_dirs_for(&self, slugs: &[String]) -> Vec<(String, PathBuf)> {
-        let guard = self.caldir.read();
+        let data_dir = self.caldir.read().config().data_dir();
         let mut out = Vec::with_capacity(slugs.len());
         for slug in slugs {
-            if let Ok(cal) = guard.calendar(slug) {
-                out.push((slug.clone(), cal.path().to_path_buf()));
+            let path = data_dir.join(slug);
+            if path.is_dir() {
+                out.push((slug.clone(), path));
             }
         }
         out
     }
 
     fn calendar_meta_map(&self) -> HashMap<String, (String, bool, Option<String>)> {
-        let guard = self.caldir.read();
+        let data_dir = self.caldir.read().config().data_dir();
         let mut map = HashMap::new();
-        for cal in guard.calendars().into_iter().flatten() {
-            if let Some(slug) = cal.slug() {
-                let color = cal
-                    .color()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| fallback_color(slug));
-                let read_only = cal.read_only_setting() == Some(true);
-                let email = cal.remote_email().map(str::to_owned);
-                map.insert(slug.to_string(), (color, read_only, email));
-            }
+        for cal in list_calendar_configs_fast(&data_dir) {
+            let color = cal
+                .config
+                .as_ref()
+                .and_then(|c| c.color())
+                .map(str::to_owned)
+                .unwrap_or_else(|| fallback_color(&cal.slug));
+            let read_only = cal
+                .config
+                .as_ref()
+                .and_then(|c| c.read_only())
+                == Some(true);
+            let email = cal
+                .config
+                .as_ref()
+                .and_then(|c| c.remote_config())
+                .and_then(|r| r.account_email())
+                .map(str::to_owned);
+            map.insert(cal.slug, (color, read_only, email));
         }
         map
     }
@@ -595,29 +633,35 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
     }
     let bridge = unsafe { &*bridge };
     let guard = bridge.caldir.read();
+    let cfg = guard.config();
+    let data_dir = cfg.data_dir();
 
     let mut calendars = Vec::new();
-    for cal in guard.calendars().into_iter().flatten() {
-        let Some(slug) = cal.slug().map(str::to_owned) else {
-            continue;
-        };
+    for cal in list_calendar_configs_fast(&data_dir) {
         let name = cal
-            .name()
+            .config
+            .as_ref()
+            .and_then(|c| c.name())
             .map(str::to_owned)
-            .unwrap_or_else(|| slug.clone());
+            .unwrap_or_else(|| cal.slug.clone());
         let color = cal
-            .color()
+            .config
+            .as_ref()
+            .and_then(|c| c.color())
             .map(str::to_owned)
-            .unwrap_or_else(|| fallback_color(&slug));
-        let provider = cal.remote_config().map(|r| r.provider_slug().to_string());
-        let account = cal
-            .remote_config()
-            .and_then(|r| r.account_identifier().map(str::to_owned));
-        let email = cal.remote_email().map(str::to_owned);
-        let read_only = cal.read_only_setting() == Some(true);
+            .unwrap_or_else(|| fallback_color(&cal.slug));
+        let remote = cal.config.as_ref().and_then(|c| c.remote_config());
+        let provider = remote.map(|r| r.provider_slug().to_string());
+        let account = remote.and_then(|r| r.account_identifier().map(str::to_owned));
+        let email = remote.and_then(|r| r.account_email().map(str::to_owned));
+        let read_only = cal
+            .config
+            .as_ref()
+            .and_then(|c| c.read_only())
+            == Some(true);
 
         calendars.push(CalendarDto {
-            slug,
+            slug: cal.slug,
             name,
             color,
             provider,
@@ -627,7 +671,6 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         });
     }
 
-    let cfg = guard.config();
     let time_format = match cfg.time_format() {
         TimeFormat::H24 => "24h".to_string(),
         TimeFormat::H12 => "12h".to_string(),
