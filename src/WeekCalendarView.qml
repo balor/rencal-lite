@@ -37,6 +37,134 @@ Item {
     property int dragAnchorMins: 0
     property real dragPointerViewY: -1
 
+    // Horizontal 2-finger swipe navigation + directional slide animation state
+    property real slideOffsetX: 0
+    property real slideOpacity: 1.0
+    property real swipeAccumX: 0
+    property bool swipeLocked: false
+    property string lastStartDateKey: ""
+    property int lastColCount: 0
+
+    function playSlideAnimation(direction) {
+        // direction > 0 => moved forward (next): new content enters from right (+X -> 0)
+        // direction < 0 => moved backward (prev): new content enters from left (-X -> 0)
+        springBackAnim.stop()
+        slideAnim.stop()
+        slideAnim.startX = direction * 88
+        slideOffsetX = slideAnim.startX
+        slideOpacity = 0.35
+        slideAnim.start()
+    }
+
+    ParallelAnimation {
+        id: slideAnim
+        property real startX: 0
+
+        NumberAnimation {
+            target: root
+            property: "slideOffsetX"
+            from: slideAnim.startX
+            to: 0
+            duration: 190
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: root
+            property: "slideOpacity"
+            from: 0.35
+            to: 1.0
+            duration: 190
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    NumberAnimation {
+        id: springBackAnim
+        target: root
+        property: "slideOffsetX"
+        to: 0
+        duration: 150
+        easing.type: Easing.OutCubic
+    }
+
+    Timer {
+        id: swipeResetTimer
+        interval: 170
+        onTriggered: {
+            root.swipeAccumX = 0
+            root.swipeLocked = false
+            if (!slideAnim.running && root.slideOffsetX !== 0)
+                springBackAnim.start()
+        }
+    }
+
+    Connections {
+        target: backend.weekModel
+        function onModelReset() {
+            const firstKey = backend.weekColumnDateKey(0)
+            const cols = backend.viewMode === 2 ? 1 : 7
+            if (!backend.initialLoading
+                && root.lastStartDateKey !== ""
+                && firstKey !== ""
+                && firstKey !== root.lastStartDateKey
+                && cols === root.lastColCount) {
+                root.playSlideAnimation(firstKey > root.lastStartDateKey ? 1 : -1)
+            }
+            if (firstKey !== "") {
+                root.lastStartDateKey = firstKey
+                root.lastColCount = cols
+            }
+        }
+    }
+
+    function handleHorizontalWheel(event) {
+        if (root.dragKind !== "" || backend.initialLoading)
+            return
+        const dx = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.angleDelta.x * 0.6
+        const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y * 0.6
+        if (Math.abs(dx) < 0.5 || Math.abs(dx) <= Math.abs(dy) * 1.35) {
+            event.accepted = false
+            return
+        }
+
+        event.accepted = true
+        swipeResetTimer.restart()
+
+        if (event.phase === Qt.ScrollBegin) {
+            root.swipeLocked = false
+            root.swipeAccumX = 0
+        }
+        // Ignore post-flick inertia so one 2-finger swipe moves exactly one week/day.
+        if (event.phase === Qt.ScrollMomentum)
+            return
+
+        if (event.phase === Qt.ScrollEnd) {
+            root.swipeAccumX = 0
+            if (!slideAnim.running && root.slideOffsetX !== 0)
+                springBackAnim.start()
+            return
+        }
+
+        if (root.swipeLocked)
+            return
+
+        root.swipeAccumX += dx
+        const threshold = 55
+        if (Math.abs(root.swipeAccumX) >= threshold) {
+            const goNext = root.swipeAccumX < 0
+            root.swipeAccumX = 0
+            root.swipeLocked = true
+            if (goNext)
+                backend.navigateNext()
+            else
+                backend.navigatePrev()
+        } else if (!slideAnim.running) {
+            // Subtle damped rubber-band feedback following the fingers before threshold.
+            springBackAnim.stop()
+            root.slideOffsetX = Math.max(-28, Math.min(28, root.swipeAccumX * 0.45))
+        }
+    }
+
     function cancelDrag() {
         dragKind = ""
         dragEventKey = ""
@@ -101,6 +229,8 @@ Item {
 
     Component.onCompleted: {
         timeFlick.contentY = 7.5 * hourHeight
+        lastStartDateKey = backend.weekColumnDateKey(0)
+        lastColCount = backend.viewMode === 2 ? 1 : 7
     }
 
     function formatHour(h) {
@@ -135,48 +265,63 @@ Item {
 
                     Item { Layout.preferredWidth: root.gutterWidth; Layout.fillHeight: true }
 
-                    Repeater {
-                        model: backend.weekModel
-                        delegate: Item {
-                            required property string dateKey
-                            required property string dayName
-                            required property int dayNumber
-                            required property bool isToday
-                            required property bool isSelected
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
 
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
+                        RowLayout {
+                            x: root.slideOffsetX
+                            y: 0
+                            width: parent.width
+                            height: parent.height
+                            spacing: 0
+                            opacity: root.slideOpacity
 
-                            RowLayout {
-                                anchors.centerIn: parent
-                                spacing: 6
+                            Repeater {
+                                model: backend.weekModel
+                                delegate: Item {
+                                    required property string dateKey
+                                    required property string dayName
+                                    required property int dayNumber
+                                    required property bool isToday
+                                    required property bool isSelected
 
-                                Label {
-                                    text: dayName
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                    color: isToday ? root.todayColor : root.mutedColor
-                                }
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
 
-                                Rectangle {
-                                    Layout.preferredWidth: 24
-                                    Layout.preferredHeight: 24
-                                    radius: 0
-                                    color: isToday ? root.todayColor : "transparent"
-
-                                    Label {
+                                    RowLayout {
                                         anchors.centerIn: parent
-                                        text: dayNumber
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                        color: isToday ? root.contrastingOn(root.todayColor) : theme.foreground
+                                        spacing: 6
+
+                                        Label {
+                                            text: dayName
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                            color: isToday ? root.todayColor : root.mutedColor
+                                        }
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            radius: 0
+                                            color: isToday ? root.todayColor : "transparent"
+
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: dayNumber
+                                                font.pixelSize: 12
+                                                font.weight: Font.DemiBold
+                                                color: isToday ? root.contrastingOn(root.todayColor) : theme.foreground
+                                            }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: backend.selectDate(dateKey)
                                     }
                                 }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: backend.selectDate(dateKey)
                             }
                         }
                     }
@@ -195,63 +340,88 @@ Item {
                         rightPadding: 6
                     }
 
-                    Repeater {
-                        model: backend.weekModel
-                        delegate: Item {
-                            required property string dateKey
-                            required property var allDayEvents
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: allDayRow.implicitHeight
+                        clip: true
 
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(24, Math.min(allDayEvents.length, 3) * 22 + 4)
+                        RowLayout {
+                            id: allDayRow
+                            x: root.slideOffsetX
+                            y: 0
+                            width: parent.width
+                            spacing: 0
+                            opacity: root.slideOpacity
 
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 2
-                                spacing: 2
+                            Repeater {
+                                model: backend.weekModel
+                                delegate: Item {
+                                    required property int index
+                                    required property string dateKey
+                                    required property var allDayEvents
 
-                                Repeater {
-                                    model: allDayEvents.slice(0, 3)
-                                    delegate: Rectangle {
-                                        id: adBar
-                                        required property var modelData
-                                        readonly property bool isSel: backend.selectedEventKey === modelData.key
-                                        readonly property string rsvp: modelData.rsvp || ""
-                                        readonly property bool isDeclined: rsvp === "declined"
-                                        readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
-                                        readonly property color evColor: modelData.color || theme.accent
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 20
-                                        radius: 0
-                                        opacity: isUnconfirmed ? 0.55 : 1.0
-                                        color: isUnconfirmed
-                                            ? "transparent"
-                                            : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : 0.28))
-                                        border.width: !isUnconfirmed && isSel ? 1 : 0
-                                        border.color: evColor
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.max(24, Math.min(allDayEvents.length, 3) * 22 + 4)
 
-                                        DashedBorder {
-                                            visible: adBar.isUnconfirmed
-                                            anchors.fill: parent
-                                            borderColor: adBar.evColor
-                                        }
+                                    SkeletonBlock {
+                                        visible: backend.initialLoading && (dateKey !== "") && ((index === 1) || (index === 4))
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        phase: weekSkeleton.shimmerPhase
+                                        phaseOffset: index * 0.08
+                                        baseAlpha: theme.light ? 0.08 : 0.095
+                                    }
 
-                                        Label {
-                                            anchors.fill: parent
-                                            leftPadding: 5
-                                            rightPadding: 5
-                                            text: adBar.modelData.summary
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
-                                            font.strikeout: adBar.isDeclined
-                                            color: theme.foreground
-                                            verticalAlignment: Text.AlignVCenter
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        spacing: 2
 
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            onClicked: root.eventClicked(adBar.modelData.key)
+                                        Repeater {
+                                            model: allDayEvents.slice(0, 3)
+                                            delegate: Rectangle {
+                                                id: adBar
+                                                required property var modelData
+                                                readonly property bool isSel: backend.selectedEventKey === modelData.key
+                                                readonly property string rsvp: modelData.rsvp || ""
+                                                readonly property bool isDeclined: rsvp === "declined"
+                                                readonly property bool isUnconfirmed: isDeclined || rsvp === "needs-action"
+                                                readonly property color evColor: modelData.color || theme.accent
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 20
+                                                radius: 0
+                                                opacity: isUnconfirmed ? 0.55 : 1.0
+                                                color: isUnconfirmed
+                                                    ? "transparent"
+                                                    : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : 0.28))
+                                                border.width: !isUnconfirmed && isSel ? 1 : 0
+                                                border.color: evColor
+
+                                                DashedBorder {
+                                                    visible: adBar.isUnconfirmed
+                                                    anchors.fill: parent
+                                                    borderColor: adBar.evColor
+                                                }
+
+                                                Label {
+                                                    anchors.fill: parent
+                                                    leftPadding: 5
+                                                    rightPadding: 5
+                                                    text: adBar.modelData.summary
+                                                    font.pixelSize: 11
+                                                    font.weight: Font.Medium
+                                                    font.strikeout: adBar.isDeclined
+                                                    color: theme.foreground
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    maximumLineCount: 1
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    onClicked: root.eventClicked(adBar.modelData.key)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -279,6 +449,7 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: 24 * root.hourHeight
+            flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
             interactive: root.dragKind === ""
 
@@ -326,10 +497,15 @@ Item {
                     y: 0
                     width: parent.width - root.gutterWidth
                     height: parent.height
+                    clip: true
 
                     RowLayout {
-                        anchors.fill: parent
+                        x: root.slideOffsetX
+                        y: 0
+                        width: parent.width
+                        height: parent.height
                         spacing: 0
+                        opacity: root.slideOpacity
 
                         Repeater {
                             id: dayColsRepeater
@@ -670,6 +846,98 @@ Item {
                         }
                     }
 
+                    // Animated skeleton overlay during initial cold load (aligned to real columns & hours)
+                    Item {
+                        id: weekSkeleton
+                        objectName: "weekSkeleton"
+                        anchors.fill: parent
+                        z: 15
+                        opacity: backend.initialLoading ? 1.0 : 0.0
+                        visible: opacity > 0.01
+
+                        Behavior on opacity {
+                            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                        }
+
+                        property real shimmerPhase: 0.0
+                        NumberAnimation on shimmerPhase {
+                            from: 0.0
+                            to: 1.0
+                            duration: 1350
+                            loops: Animation.Infinite
+                            running: weekSkeleton.visible
+                        }
+
+                        readonly property int colCount: Math.max(1, dayColsRepeater.count)
+                        readonly property real colWidth: width / colCount
+
+                        Repeater {
+                            model: [
+                                // Mon (col 0)
+                                { col: 0, startMin:  9 * 60,      durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.64 },
+                                { col: 0, startMin: 11 * 60,      durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.52 },
+                                { col: 0, startMin: 14 * 60 + 30, durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.72 },
+                                // Tue (col 1)
+                                { col: 1, startMin:  8 * 60 + 30, durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.58 },
+                                { col: 1, startMin: 10 * 60 + 30, durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.70 },
+                                { col: 1, startMin: 13 * 60,      durMin: 120, leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.48 },
+                                { col: 1, startMin: 14 * 60,      durMin: 60,  leftFrac: 0.1,  widthFrac: 0.9,  titleFrac: 0.62 },
+                                // Wed (col 2)
+                                { col: 2, startMin:  9 * 60 + 30, durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.66 },
+                                { col: 2, startMin: 12 * 60,      durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.46 },
+                                { col: 2, startMin: 15 * 60,      durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.68 },
+                                // Thu (col 3)
+                                { col: 3, startMin:  9 * 60,      durMin: 120, leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.60 },
+                                { col: 3, startMin: 13 * 60 + 30, durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.54 },
+                                { col: 3, startMin: 16 * 60,      durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.72 },
+                                // Fri (col 4)
+                                { col: 4, startMin:  8 * 60 + 30, durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.56 },
+                                { col: 4, startMin: 11 * 60,      durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.68 },
+                                { col: 4, startMin: 14 * 60,      durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.50 },
+                                // Sat (col 5)
+                                { col: 5, startMin: 10 * 60 + 30, durMin: 90,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.58 },
+                                // Sun (col 6)
+                                { col: 6, startMin: 12 * 60,      durMin: 60,  leftFrac: 0.0,  widthFrac: 1.0,  titleFrac: 0.50 }
+                            ]
+                            delegate: SkeletonBlock {
+                                id: skBlock
+                                required property int index
+                                required property var modelData
+                                readonly property real usableW: Math.max(1, weekSkeleton.colWidth - 2)
+
+                                visible: modelData.col < weekSkeleton.colCount
+                                x: modelData.col * weekSkeleton.colWidth + 1 + modelData.leftFrac * usableW
+                                y: (modelData.startMin / 60.0) * root.hourHeight
+                                width: Math.max(24, modelData.widthFrac * usableW - 1)
+                                height: Math.max(24, (modelData.durMin / 60.0) * root.hourHeight - 1)
+                                accentBar: true
+                                border.width: 1
+                                border.color: theme.background
+                                phase: weekSkeleton.shimmerPhase
+                                phaseOffset: modelData.col * 0.075 + (modelData.startMin / 1440.0) * 0.25
+
+                                Rectangle {
+                                    x: 9
+                                    y: 7
+                                    width: Math.max(20, (parent.width - 18) * skBlock.modelData.titleFrac)
+                                    height: 8
+                                    radius: 0
+                                    color: Qt.alpha(theme.foreground, theme.light ? 0.10 : 0.12)
+                                }
+
+                                Rectangle {
+                                    visible: parent.height >= 42
+                                    x: 9
+                                    y: 20
+                                    width: Math.min(parent.width - 18, 56)
+                                    height: 7
+                                    radius: 0
+                                    color: Qt.alpha(theme.foreground, theme.light ? 0.06 : 0.075)
+                                }
+                            }
+                        }
+                    }
+
                     // Live snapped preview overlay for drag-to-reschedule, resize, and drag-to-create
                     Rectangle {
                         id: dragPreview
@@ -717,6 +985,21 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // Intercept horizontal 2-finger trackpad / tilt-wheel scroll above Flickable
+    // without blocking clicks, hovers, drags, or vertical scrolling.
+    Item {
+        anchors.fill: parent
+        z: 50
+
+        WheelHandler {
+            orientation: Qt.Horizontal
+            blocking: false
+            target: null
+            acceptedDevices: PointerDevice.AllDevices
+            onWheel: function(event) { root.handleHorizontalWheel(event) }
         }
     }
 }

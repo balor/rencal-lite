@@ -96,7 +96,16 @@ Backend::Backend(
     });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_watchDebounce, qOverload<>(&QTimer::start));
 
+    // Pre-populate calendar structure immediately so the grid chrome renders on frame 0
+    // while events cold-load in the background with animated skeletons.
+    m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
+    m_monthWeekModel.setAnchorAndConfig(QDate::currentDate(), weekStartsMonday());
+    m_monthWeekModel.setSelectedDate(m_activeDate);
+    m_monthWeekModel.setFocusedMonth(m_visibleMonthDate.year(), m_visibleMonthDate.month());
+    m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+
     if (!m_bridge) {
+        m_initialLoading = false;
         setError(tr("Failed to initialize caldir storage"));
         return;
     }
@@ -267,6 +276,10 @@ void Backend::loadSnapshotAndEvents() {
                 setError(err);
                 m_loading = false;
                 emit loadingChanged();
+                if (m_initialLoading) {
+                    m_initialLoading = false;
+                    emit initialLoadingChanged();
+                }
                 return;
             }
             const QJsonObject data = env.value("data").toObject();
@@ -287,6 +300,15 @@ void Backend::loadSnapshotAndEvents() {
                     emit viewModeChanged();
                     emit headerTitleChanged();
                 }
+            }
+            if (m_initialLoading) {
+                // Keep calendar chrome aligned with loaded config (e.g. firstDayOfWeek / DayView)
+                // while events are still loading.
+                m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
+                m_monthWeekModel.setAnchorAndConfig(QDate::currentDate(), weekStartsMonday());
+                m_monthWeekModel.setSelectedDate(m_activeDate);
+                m_monthWeekModel.setFocusedMonth(m_visibleMonthDate.year(), m_visibleMonthDate.month());
+                m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
             }
 
             m_groups.clear();
@@ -381,6 +403,10 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
             emit loadingChanged();
             if (!err.isEmpty()) {
                 setError(err);
+                if (m_initialLoading) {
+                    m_initialLoading = false;
+                    emit initialLoadingChanged();
+                }
                 return;
             }
             setError({});
@@ -393,6 +419,10 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
                 m_eventByKey.insert(e.key, e);
 
             rebuildViews();
+            if (m_initialLoading) {
+                m_initialLoading = false;
+                emit initialLoadingChanged();
+            }
             emit eventsLoaded();
             if (!m_selectedEventKey.isEmpty())
                 emit selectedEventChanged();

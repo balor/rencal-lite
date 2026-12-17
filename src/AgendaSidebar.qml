@@ -363,9 +363,123 @@ Rectangle {
                 }
             }
 
+            // Animated skeleton overlay during initial cold load
+            Item {
+                id: agendaSkeleton
+                objectName: "agendaSkeleton"
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                clip: true
+                opacity: backend.initialLoading ? 1.0 : 0.0
+                visible: opacity > 0.01
+
+                Behavior on opacity {
+                    NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                }
+
+                property real shimmerPhase: 0.0
+                NumberAnimation on shimmerPhase {
+                    from: 0.0
+                    to: 1.0
+                    duration: 1350
+                    loops: Animation.Infinite
+                    running: agendaSkeleton.visible
+                }
+
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { isHeader: true,  wFrac: 0.44, allDay: false },
+                            { isHeader: false, wFrac: 0.68, allDay: true  },
+                            { isHeader: false, wFrac: 0.56, allDay: false },
+                            { isHeader: false, wFrac: 0.72, allDay: false },
+                            { isHeader: true,  wFrac: 0.38, allDay: false },
+                            { isHeader: false, wFrac: 0.62, allDay: false },
+                            { isHeader: false, wFrac: 0.48, allDay: false },
+                            { isHeader: true,  wFrac: 0.42, allDay: false },
+                            { isHeader: false, wFrac: 0.74, allDay: true  },
+                            { isHeader: false, wFrac: 0.52, allDay: false },
+                            { isHeader: false, wFrac: 0.64, allDay: false },
+                            { isHeader: true,  wFrac: 0.36, allDay: false },
+                            { isHeader: false, wFrac: 0.58, allDay: false },
+                            { isHeader: false, wFrac: 0.70, allDay: false }
+                        ]
+                        delegate: Item {
+                            id: skRow
+                            required property int index
+                            required property var modelData
+                            width: parent.width
+                            height: modelData.isHeader ? 28 : 30
+
+                            SkeletonBlock {
+                                visible: skRow.modelData.isHeader
+                                x: 4
+                                y: 12
+                                width: parent.width * skRow.modelData.wFrac
+                                height: 10
+                                phase: agendaSkeleton.shimmerPhase
+                                phaseOffset: skRow.index * 0.045
+                                baseAlpha: theme.light ? 0.08 : 0.09
+                            }
+
+                            Item {
+                                visible: !skRow.modelData.isHeader
+                                anchors.fill: parent
+
+                                SkeletonBlock {
+                                    anchors.fill: parent
+                                    visible: skRow.modelData.allDay
+                                    phase: agendaSkeleton.shimmerPhase
+                                    phaseOffset: skRow.index * 0.045
+                                    baseAlpha: theme.light ? 0.09 : 0.10
+                                }
+
+                                SkeletonBlock {
+                                    visible: !skRow.modelData.allDay
+                                    x: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: 16
+                                    phase: agendaSkeleton.shimmerPhase
+                                    phaseOffset: skRow.index * 0.045
+                                    baseAlpha: theme.light ? 0.14 : 0.16
+                                }
+
+                                SkeletonBlock {
+                                    x: skRow.modelData.allDay ? 8 : 15
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(48, (parent.width - 72) * skRow.modelData.wFrac)
+                                    height: 10
+                                    phase: agendaSkeleton.shimmerPhase
+                                    phaseOffset: skRow.index * 0.045 + 0.02
+                                }
+
+                                SkeletonBlock {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 32
+                                    height: 9
+                                    phase: agendaSkeleton.shimmerPhase
+                                    phaseOffset: skRow.index * 0.045 + 0.04
+                                    baseAlpha: theme.light ? 0.055 : 0.065
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Label {
                 anchors.centerIn: parent
-                visible: agendaList.count === 0 && !backend.loading
+                visible: agendaList.count === 0 && !backend.loading && !backend.initialLoading
                 text: qsTr("No events in this range")
                 font.pixelSize: 12
                 color: sidebar.mutedColor

@@ -234,6 +234,34 @@ ApplicationWindow {
                         anchors.bottom: parent.bottom
                         color: win.borderColor
                     }
+
+                    // Subtle indeterminate progress sweep for background reloads after initial load
+                    Item {
+                        id: bgLoadBar
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 2
+                        clip: true
+                        visible: backend.loading && !backend.initialLoading
+
+                        Rectangle {
+                            id: bgLoadSweep
+                            width: Math.max(96, parent.width * 0.24)
+                            height: parent.height
+                            radius: 0
+                            color: theme.colors.blue || theme.accent
+
+                            NumberAnimation on x {
+                                from: -bgLoadSweep.width
+                                to: bgLoadBar.width
+                                duration: 1050
+                                easing.type: Easing.InOutCubic
+                                loops: Animation.Infinite
+                                running: bgLoadBar.visible
+                            }
+                        }
+                    }
                 }
 
                 // Error banner

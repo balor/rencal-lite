@@ -539,6 +539,76 @@ Item {
                 }
             }
 
+            // Animated skeleton overlay during initial cold load (sits below day numbers)
+            Item {
+                id: monthSkeleton
+                objectName: "monthSkeleton"
+                anchors.fill: parent
+                z: 15
+                clip: true
+                opacity: backend.initialLoading ? 1.0 : 0.0
+                visible: opacity > 0.01
+
+                Behavior on opacity {
+                    NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                }
+
+                property real shimmerPhase: 0.0
+                NumberAnimation on shimmerPhase {
+                    from: 0.0
+                    to: 1.0
+                    duration: 1350
+                    loops: Animation.Infinite
+                    running: monthSkeleton.visible
+                }
+
+                readonly property int rowsVisible: Math.max(5, Math.ceil(height / Math.max(96, monthList.rowHeight)))
+                readonly property real cellW: width / 7.0
+                readonly property int cellH: monthList.rowHeight
+
+                Repeater {
+                    model: monthSkeleton.rowsVisible * 7
+                    delegate: Item {
+                        id: mSkCell
+                        required property int index
+                        readonly property int rowIdx: Math.floor(index / 7)
+                        readonly property int colIdx: index % 7
+                        // Deterministic organic pattern of 0..3 pills per cell.
+                        readonly property int pillCount: [2, 1, 3, 2, 1, 0, 1,
+                                                          1, 2, 2, 3, 2, 1, 0,
+                                                          2, 3, 1, 2, 2, 0, 1,
+                                                          1, 2, 2, 1, 3, 1, 0,
+                                                          2, 1, 2, 2, 1, 0, 1,
+                                                          1, 2, 1, 2, 1, 0, 0][index % 42]
+
+                        x: colIdx * monthSkeleton.cellW
+                        y: rowIdx * monthSkeleton.cellH
+                        width: monthSkeleton.cellW
+                        height: monthSkeleton.cellH
+
+                        Column {
+                            anchors.fill: parent
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 6
+                            anchors.topMargin: 28
+                            spacing: 3
+
+                            Repeater {
+                                model: mSkCell.pillCount
+                                delegate: SkeletonBlock {
+                                    required property int index
+                                    width: Math.max(24, parent.width * ([0.82, 0.64, 0.74][(mSkCell.index + index) % 3]))
+                                    height: 15
+                                    accentBar: index === 0 && (mSkCell.index % 3 === 0)
+                                    phase: monthSkeleton.shimmerPhase
+                                    phaseOffset: mSkCell.rowIdx * 0.06 + mSkCell.colIdx * 0.045 + index * 0.025
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Floating drag pill following pointer during Month drag-to-reschedule
             Rectangle {
                 visible: root.dragKind === "move"

@@ -11,6 +11,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QWheelEvent>
 #include <QtTest>
 
 #include "backend.h"
@@ -619,7 +620,109 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        // Skeleton overlays exist and are hidden after initial load completes.
+        QVERIFY(!backend.initialLoading());
+        auto *agendaSkel = item(window->contentItem(), "agendaSkeleton");
+        auto *weekSkel = item(window->contentItem(), "weekSkeleton");
+        auto *monthSkel = item(window->contentItem(), "monthSkeleton");
+        QVERIFY(agendaSkel);
+        QVERIFY(weekSkel);
+        QVERIFY(monthSkel);
+        QTRY_VERIFY(!agendaSkel->isVisible());
+        QTRY_VERIFY(!weekSkel->isVisible());
+        QTRY_VERIFY(!monthSkel->isVisible());
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void backendInitialChromeAndLoadingTransition() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg);
+        // Frame 0: grid chrome is already populated before async loading completes.
+        auto *weekModel = qobject_cast<QAbstractItemModel *>(backend.weekModel());
+        auto *monthModel = qobject_cast<QAbstractItemModel *>(backend.monthModel());
+        QVERIFY(weekModel);
+        QVERIFY(monthModel);
+        QCOMPARE(weekModel->rowCount(), 7);
+        QCOMPARE(monthModel->rowCount(), 42);
+        QVERIFY(backend.initialLoading());
+
+        backend.waitForIdle();
+        QTRY_VERIFY(!backend.initialLoading());
+    }
+
+    void weekAndDayHorizontalWheelNavigates() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(caldirCfg, rencalCfg);
+        backend.waitForIdle();
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *grid = item(window->contentItem(), "weekTimeGrid");
+        QVERIFY(grid);
+        const QPointF center = grid->mapToScene(QPointF(grid->width() / 2.0, grid->height() / 2.0));
+        const QPointF globalPos = window->mapToGlobal(center);
+
+        auto sendWheel = [&](const QPoint &pixelDelta, const QPoint &angleDelta, Qt::ScrollPhase phase) {
+            QWheelEvent ev(
+                center, globalPos, pixelDelta, angleDelta,
+                Qt::NoButton, Qt::NoModifier, phase, false);
+            QCoreApplication::sendEvent(window, &ev);
+        };
+
+        const QDate initialDate = QDate::fromString(backend.activeDateKey(), Qt::ISODate);
+        QVERIFY(initialDate.isValid());
+        QCOMPARE(backend.viewMode(), static_cast<int>(Backend::WeekView));
+
+        // Vertical-dominant scroll must NOT navigate weeks.
+        sendWheel(QPoint(-15, -90), QPoint(-15, -90), Qt::ScrollUpdate);
+        QCOMPARE(backend.activeDateKey(), initialDate.toString(Qt::ISODate));
+
+        // 2-finger horizontal swipe left (negative dx) moves to NEXT week (+7 days).
+        sendWheel(QPoint(-35, -2), QPoint(-35, -2), Qt::ScrollBegin);
+        sendWheel(QPoint(-35, -2), QPoint(-35, -2), Qt::ScrollUpdate);
+        QCOMPARE(backend.activeDateKey(), initialDate.addDays(7).toString(Qt::ISODate));
+
+        // Post-flick momentum must be ignored (no double jump).
+        sendWheel(QPoint(-80, 0), QPoint(-80, 0), Qt::ScrollMomentum);
+        sendWheel(QPoint(-80, 0), QPoint(-80, 0), Qt::ScrollMomentum);
+        QCOMPARE(backend.activeDateKey(), initialDate.addDays(7).toString(Qt::ISODate));
+
+        // New gesture swiping right (positive dx) returns to PREV week (-7 days).
+        sendWheel(QPoint(70, 0), QPoint(70, 0), Qt::ScrollBegin);
+        QCOMPARE(backend.activeDateKey(), initialDate.toString(Qt::ISODate));
+
+        // Switch to Day view: horizontal swipe advances/rewinds by 1 day.
+        backend.setViewMode(Backend::DayView);
+        sendWheel(QPoint(-70, 0), QPoint(-70, 0), Qt::ScrollBegin);
+        QCOMPARE(backend.activeDateKey(), initialDate.addDays(1).toString(Qt::ISODate));
+        sendWheel(QPoint(70, 0), QPoint(70, 0), Qt::ScrollBegin);
+        QCOMPARE(backend.activeDateKey(), initialDate.toString(Qt::ISODate));
+
         QCoreApplication::removeTranslator(&translator);
     }
 

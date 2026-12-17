@@ -25,6 +25,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString selectedEventKey READ selectedEventKey NOTIFY selectedEventChanged)
     Q_PROPERTY(QVariantMap selectedEvent READ selectedEvent NOTIFY selectedEventChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool initialLoading READ initialLoading NOTIFY initialLoadingChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     Q_PROPERTY(QString syncStatusText READ syncStatusText NOTIFY syncingChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
@@ -69,6 +70,7 @@ public:
     QString selectedEventKey() const { return m_selectedEventKey; }
     QVariantMap selectedEvent() const;
     bool loading() const { return m_loading; }
+    bool initialLoading() const { return m_initialLoading; }
     bool syncing() const { return m_syncing; }
     QString syncStatusText() const { return m_syncStatusText; }
     QString errorMessage() const { return m_errorMessage; }
@@ -144,6 +146,7 @@ signals:
     void sidebarVisibleChanged();
     void selectedEventChanged();
     void loadingChanged();
+    void initialLoadingChanged();
     void syncingChanged();
     void errorMessageChanged();
     void eventsLoaded();
@@ -177,6 +180,7 @@ private:
     QString m_selectedEventKey;
 
     bool m_loading = false;
+    bool m_initialLoading = true;
     bool m_syncing = false;
     QString m_syncStatusText = QStringLiteral("Up-to-date");
     QString m_errorMessage;
