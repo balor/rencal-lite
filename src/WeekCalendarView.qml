@@ -50,9 +50,9 @@ Item {
         // direction < 0 => moved backward (prev): new content enters from left (-X -> 0)
         springBackAnim.stop()
         slideAnim.stop()
-        slideAnim.startX = direction * 88
+        slideAnim.startX = direction * 176
         slideOffsetX = slideAnim.startX
-        slideOpacity = 0.35
+        slideOpacity = 0.25
         slideAnim.start()
     }
 
@@ -65,15 +65,15 @@ Item {
             property: "slideOffsetX"
             from: slideAnim.startX
             to: 0
-            duration: 190
+            duration: 220
             easing.type: Easing.OutCubic
         }
         NumberAnimation {
             target: root
             property: "slideOpacity"
-            from: 0.35
+            from: 0.25
             to: 1.0
-            duration: 190
+            duration: 220
             easing.type: Easing.OutCubic
         }
     }
