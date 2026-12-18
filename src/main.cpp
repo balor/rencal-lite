@@ -1,5 +1,6 @@
 // rencal-qt — one line on what it does.
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -43,6 +44,22 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // Open any .ics file passed as a CLI argument (e.g. from file manager / mail client).
+    for (const QString &arg : app.arguments().mid(1)) {
+        if (arg.endsWith(QStringLiteral(".ics"), Qt::CaseInsensitive)
+            || arg.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+            const QString local = arg.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)
+                ? QUrl(arg).toLocalFile()
+                : arg;
+            if (local.endsWith(QStringLiteral(".ics"), Qt::CaseInsensitive) && QFileInfo::exists(local)) {
+                QTimer::singleShot(150, &backend, [&backend, local] {
+                    backend.requestIcsImport(local);
+                });
+                break;
+            }
+        }
+    }
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

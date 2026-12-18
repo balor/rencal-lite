@@ -10,7 +10,9 @@
         <file alias="AgendaSidebar.qml">AgendaSidebar.qml</file>
         <file alias="MonthCalendarView.qml">MonthCalendarView.qml</file>
         <file alias="WeekCalendarView.qml">WeekCalendarView.qml</file>
+        <file alias="YearCalendarView.qml">YearCalendarView.qml</file>
         <file alias="EventDialog.qml">EventDialog.qml</file>
+        <file alias="ImportDialog.qml">ImportDialog.qml</file>
         <file alias="SearchDialog.qml">SearchDialog.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
         <file alias="rencal-qt.svg">../share/rencal-qt.svg</file>

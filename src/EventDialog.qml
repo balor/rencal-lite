@@ -108,9 +108,37 @@ Dialog {
         }
         isCreating = true
         editMode = true
+        quickAddField.text = ""
         populateFields(currentEvent)
         open()
         summaryField.forceActiveFocus()
+    }
+
+    function openForQuickAdd(dateKey) {
+        openForCreate(dateKey, 9 * 60, false)
+        quickAddField.forceActiveFocus()
+    }
+
+    function applyQuickAdd(submitAfter) {
+        const raw = quickAddField.text.trim()
+        if (raw === "")
+            return
+        const parsed = backend.parseQuickAdd(raw, startDateField.text || backend.activeDateKey)
+        if (parsed.summary && parsed.summary !== "")
+            summaryField.text = parsed.summary
+        if (parsed.startDate)
+            startDateField.text = parsed.startDate
+        if (parsed.endDate)
+            endDateField.text = parsed.endDate
+        allDayCheck.checked = !!parsed.isAllDay
+        if (!parsed.isAllDay) {
+            startTimeField.text = formatMins(parsed.startMinutes)
+            endTimeField.text = formatMins(parsed.endMinutes)
+        }
+        if (parsed.location && parsed.location !== "")
+            locationField.text = parsed.location
+        if (submitAfter && summaryField.text.trim() !== "")
+            save()
     }
 
     function formatMins(m) {
@@ -573,6 +601,36 @@ Dialog {
                 font.weight: Font.DemiBold
                 font.capitalization: Font.AllUppercase
                 color: theme.foreground
+            }
+
+            // Natural-language quick-add bar (create mode only)
+            ColumnLayout {
+                visible: dlg.isCreating
+                Layout.fillWidth: true
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    RenInput {
+                        id: quickAddField
+                        objectName: "quickAddField"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Quick add: e.g. Lunch tomorrow 13:00-14:30 @Bistro")
+                        onTextEdited: dlg.applyQuickAdd(false)
+                        onAccepted: dlg.applyQuickAdd(true)
+                    }
+
+                    RenButton {
+                        text: qsTr("Parse")
+                        variant: "secondary"
+                        fontSize: 11
+                        uppercase: true
+                        enabled: quickAddField.text.trim() !== ""
+                        onClicked: dlg.applyQuickAdd(false)
+                    }
+                }
             }
 
             RenInput {

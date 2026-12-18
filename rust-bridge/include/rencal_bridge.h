@@ -86,6 +86,11 @@ char *rencal_bridge_delete_account(
     const char *provider,
     const char *account);
 char *rencal_bridge_connect_provider(RencalBridge *bridge, const char *input_json);
+char *rencal_bridge_preview_ics(RencalBridge *bridge, const char *path);
+char *rencal_bridge_import_ics(
+    RencalBridge *bridge,
+    const char *path,
+    const char *calendar_slug);
 
 void rencal_bridge_invalidate_cache(RencalBridge *bridge, const char *calendar_slug);
 void rencal_bridge_free_string(char *ptr);

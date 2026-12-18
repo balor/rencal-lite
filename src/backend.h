@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDate>
+#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
@@ -50,6 +51,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool connectingAccount READ connectingAccount NOTIFY connectStateChanged)
     Q_PROPERTY(QString connectMessage READ connectMessage NOTIFY connectStateChanged)
     Q_PROPERTY(QVariantList connectFields READ connectFields NOTIFY connectStateChanged)
+    Q_PROPERTY(QVariantMap importPreview READ importPreview NOTIFY importStateChanged)
+    Q_PROPERTY(QString importResultMessage READ importResultMessage NOTIFY importStateChanged)
+    Q_PROPERTY(bool importingIcs READ importingIcs NOTIFY importStateChanged)
 
     Q_PROPERTY(QStringList groups READ groups NOTIFY calendarsChanged)
     Q_PROPERTY(QString activeGroup READ activeGroup WRITE setActiveGroup NOTIFY calendarsChanged)
@@ -65,7 +69,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *searchModel READ searchModel CONSTANT)
 
 public:
-    enum ViewMode { MonthView = 0, WeekView = 1, DayView = 2 };
+    enum ViewMode { MonthView = 0, WeekView = 1, DayView = 2, YearView = 3 };
     Q_ENUM(ViewMode)
 
     explicit Backend(
@@ -105,6 +109,9 @@ public:
     bool connectingAccount() const { return m_connectingAccount; }
     QString connectMessage() const { return m_connectMessage; }
     QVariantList connectFields() const { return m_connectFields; }
+    QVariantMap importPreview() const { return m_importPreview; }
+    QString importResultMessage() const { return m_importResultMessage; }
+    bool importingIcs() const { return m_importingIcs; }
 
     QStringList groups() const;
     QString activeGroup() const { return m_activeGroup; }
@@ -133,6 +140,8 @@ public:
     Q_INVOKABLE QString monthWeekDateKey(int row, int col) const;
     Q_INVOKABLE QString weekColumnDateKey(int col) const;
     Q_INVOKABLE void onMonthScrollChanged(const QString &centerDateIso);
+    Q_INVOKABLE QVariantList yearMonths(int year) const;
+    Q_INVOKABLE QVariantMap parseQuickAdd(const QString &text, const QString &refDateIso = {}) const;
     Q_INVOKABLE QString formatMinutes(int minutes) const;
 
     Q_INVOKABLE void createEvent(const QVariantMap &input);
@@ -159,8 +168,13 @@ public:
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void clearSearch();
     Q_INVOKABLE void syncNow();
+    Q_INVOKABLE void onWindowFocused();
     Q_INVOKABLE void confirmMassDeleteSync();
     Q_INVOKABLE void dismissMassDeleteSync();
+    Q_INVOKABLE void previewIcsFile(const QString &filePathOrUrl);
+    Q_INVOKABLE void importIcsFile(const QString &filePathOrUrl, const QString &calendarSlug);
+    Q_INVOKABLE void clearImportState();
+    Q_INVOKABLE void requestIcsImport(const QString &filePathOrUrl);
 
     Q_INVOKABLE void setActiveGroup(const QString &group);
     Q_INVOKABLE void toggleCalendarVisible(const QString &slug, bool enabled);
@@ -185,6 +199,7 @@ public:
 
     // Used by unit tests to wait for pending worker jobs cleanly.
     void waitForIdle();
+    void setFocusSyncCooldownMs(qint64 ms) { m_focusSyncCooldownMs = ms; }
 
 signals:
     void activeDateChanged();
@@ -202,6 +217,8 @@ signals:
     void settingsChanged();
     void eventSaved();
     void connectStateChanged();
+    void importStateChanged();
+    void icsImportRequested(const QString &path);
 
 private:
     void loadSnapshotAndEvents();
@@ -252,6 +269,11 @@ private:
     bool m_connectingAccount = false;
     QString m_connectMessage;
     QVariantList m_connectFields;
+    QVariantMap m_importPreview;
+    QString m_importResultMessage;
+    bool m_importingIcs = false;
+    QElapsedTimer m_lastSyncFinishedTimer;
+    qint64 m_focusSyncCooldownMs = 60000;
     QStringList m_providers;
     quint64 m_loadGeneration = 0;
 

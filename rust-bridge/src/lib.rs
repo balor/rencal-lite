@@ -11,7 +11,7 @@ use futures_util::{StreamExt, stream};
 use parking_lot::RwLock;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2452,6 +2452,214 @@ pub extern "C" fn rencal_bridge_connect_provider(
     }
 }
 
+#[derive(Serialize)]
+struct IcsPreviewEventDto {
+    uid: String,
+    summary: String,
+    start_date: String,
+    is_all_day: bool,
+    has_guests: bool,
+}
+
+#[derive(Serialize)]
+struct IcsPreviewDto {
+    file_name: String,
+    total_count: usize,
+    skipped_count: usize,
+    has_guests: bool,
+    events: Vec<IcsPreviewEventDto>,
+}
+
+#[derive(Serialize)]
+struct IcsImportResultDto {
+    imported_count: usize,
+    duplicate_count: usize,
+    first_date: String,
+}
+
+fn extract_vcalendar_blocks(contents: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+
+    for line in contents.split_inclusive('\n') {
+        let trimmed = line.trim_end();
+        if trimmed.eq_ignore_ascii_case("BEGIN:VCALENDAR") {
+            start = Some(offset);
+        } else if trimmed.eq_ignore_ascii_case("END:VCALENDAR")
+            && let Some(begin) = start.take()
+        {
+            blocks.push(&contents[begin..offset + line.len()]);
+        }
+        offset += line.len();
+    }
+
+    if blocks.is_empty() {
+        vec![contents]
+    } else {
+        blocks
+    }
+}
+
+fn parse_ics_file_events(path: &Path) -> Result<(String, Vec<Event>, usize), String> {
+    let contents = std::fs::read_to_string(path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut events = Vec::new();
+    let mut skipped = 0usize;
+
+    for block in extract_vcalendar_blocks(&contents) {
+        let ical: icalendar::Calendar = block
+            .parse()
+            .map_err(|e| format!("Invalid .ics file: {e}"))?;
+        for ical_ev in ical.events() {
+            match Event::try_from(ical_ev) {
+                Ok(ev) => events.push(ev),
+                Err(_) => skipped += 1,
+            }
+        }
+    }
+
+    if events.is_empty() {
+        return Err("No events found in this .ics file".to_string());
+    }
+    Ok((file_name, events, skipped))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_preview_ics(
+    bridge: *mut RencalBridge,
+    path: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("null bridge");
+    }
+    let path_str = match cstr_opt(path) {
+        Some(p) if !p.is_empty() => p,
+        _ => return err_json("missing .ics path"),
+    };
+    let (file_name, events, skipped_count) = match parse_ics_file_events(Path::new(&path_str)) {
+        Ok(v) => v,
+        Err(e) => return err_json(e),
+    };
+
+    let mut seen_uids = HashSet::new();
+    let mut preview = Vec::new();
+    let mut any_guests = false;
+    for ev in &events {
+        let has_guests = ev.organizer.is_some() || !ev.attendees.is_empty();
+        any_guests |= has_guests;
+        if !seen_uids.insert(ev.uid.as_str().to_string()) {
+            continue;
+        }
+        let (start_date, is_all_day) = match &ev.start {
+            EventTime::Date(d) => (d.format("%Y-%m-%d").to_string(), true),
+            other => {
+                let (d, _, _) = event_time_to_local(other);
+                (d.format("%Y-%m-%d").to_string(), false)
+            }
+        };
+        if preview.len() < 12 {
+            preview.push(IcsPreviewEventDto {
+                uid: ev.uid.as_str().to_string(),
+                summary: ev.summary.clone().unwrap_or_else(|| "(Untitled)".to_string()),
+                start_date,
+                is_all_day,
+                has_guests,
+            });
+        }
+    }
+
+    ok_json(IcsPreviewDto {
+        file_name,
+        total_count: seen_uids.len(),
+        skipped_count,
+        has_guests: any_guests,
+        events: preview,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_import_ics(
+    bridge: *mut RencalBridge,
+    path: *const c_char,
+    calendar_slug: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("null bridge");
+    }
+    let bridge = unsafe { &*bridge };
+    let path_str = match cstr_opt(path) {
+        Some(p) if !p.is_empty() => p,
+        _ => return err_json("missing .ics path"),
+    };
+    let slug = match cstr_opt(calendar_slug) {
+        Some(s) if !s.is_empty() => s,
+        _ => return err_json("missing target calendar slug"),
+    };
+
+    let (_file_name, events, _skipped) = match parse_ics_file_events(Path::new(&path_str)) {
+        Ok(v) => v,
+        Err(e) => return err_json(e),
+    };
+
+    let caldir = bridge.caldir.read();
+    let calendar = match caldir.calendar(&slug) {
+        Ok(c) => c,
+        Err(e) => return err_json(format!("Calendar not found: {e}")),
+    };
+    if calendar.is_read_only() {
+        return err_json("Target calendar is read-only");
+    }
+
+    let keep_guests = !calendar.has_remote();
+    let existing_events = match calendar.events() {
+        Ok(evs) => evs,
+        Err(e) => return err_json(format!("Failed reading target calendar: {e}")),
+    };
+    let mut existing: HashSet<EventInstanceId> = existing_events
+        .iter()
+        .map(|ce| ce.event().event_instance_id())
+        .collect();
+
+    let mut imported_uids = HashSet::new();
+    let mut duplicate_uids = HashSet::new();
+    let mut first_date = String::new();
+
+    for mut ev in events {
+        let uid = ev.uid.as_str().to_string();
+        if !existing.insert(ev.event_instance_id()) {
+            duplicate_uids.insert(uid);
+            continue;
+        }
+        if !keep_guests {
+            ev.organizer = None;
+            ev.attendees.clear();
+        }
+        if first_date.is_empty() {
+            let (d, _, _) = event_time_to_local(&ev.start);
+            first_date = d.format("%Y-%m-%d").to_string();
+        }
+        if let Err(e) = calendar.create_event(ev) {
+            return err_json(format!("Failed to write imported event: {e}"));
+        }
+        imported_uids.insert(uid);
+    }
+
+    bridge.cache.mark_stale(Some(&slug));
+
+    let duplicate_count = duplicate_uids.difference(&imported_uids).count();
+    ok_json(IcsImportResultDto {
+        imported_count: imported_uids.len(),
+        duplicate_count,
+        first_date,
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rencal_bridge_invalidate_cache(
     bridge: *mut RencalBridge,
@@ -2679,5 +2887,67 @@ print(json.dumps({{"status": "success", "data": []}}))
         assert_eq!(targeted.synced_calendars, 1);
         let calls = std::fs::read_to_string(&log_file).unwrap();
         assert_eq!(calls.trim(), "cal-a");
+    }
+
+    #[test]
+    fn preview_and_import_ics_deduplicates_and_strips_guests_on_remote() {
+        let env = TestEnv::new("ics_import");
+        let ics_path = env.root.join("invite.ics");
+        std::fs::write(
+            &ics_path,
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n\
+             BEGIN:VEVENT\r\nUID:imp-1@test\r\nDTSTAMP:20260401T000000Z\r\n\
+             DTSTART:20260415T100000Z\r\nDTEND:20260415T110000Z\r\n\
+             SUMMARY:Imported Meeting\r\n\
+             ORGANIZER:mailto:boss@example.com\r\n\
+             ATTENDEE:mailto:guest@example.com\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+
+        // Create both a local calendar and a remote calendar.
+        let local_dir = env.cal_dir.join("local");
+        std::fs::create_dir_all(local_dir.join(".caldir")).unwrap();
+        std::fs::write(local_dir.join(".caldir/config.toml"), "name = \"Local\"\n").unwrap();
+        env.add_remote_calendar("remote", "google", "google_account = \"me@example.com\"");
+
+        let mut bridge = env.init_bridge();
+        let path_c = CString::new(ics_path.to_string_lossy().as_ref()).unwrap();
+        let raw_preview = rencal_bridge_preview_ics(&mut *bridge, path_c.as_ptr());
+        let preview_str = unsafe { CStr::from_ptr(raw_preview) }.to_str().unwrap().to_string();
+        rencal_bridge_free_string(raw_preview);
+        let preview_val: serde_json::Value = serde_json::from_str(&preview_str).unwrap();
+        assert_eq!(preview_val["ok"], true);
+        assert_eq!(preview_val["data"]["total_count"], 1);
+        assert_eq!(preview_val["data"]["has_guests"], true);
+
+        // Import into local keeps guests and skips duplicate on second run.
+        let local_c = CString::new("local").unwrap();
+        let raw1 = rencal_bridge_import_ics(&mut *bridge, path_c.as_ptr(), local_c.as_ptr());
+        let res1: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(raw1) }.to_str().unwrap()).unwrap();
+        rencal_bridge_free_string(raw1);
+        assert_eq!(res1["data"]["imported_count"], 1);
+        assert_eq!(res1["data"]["duplicate_count"], 0);
+
+        let raw2 = rencal_bridge_import_ics(&mut *bridge, path_c.as_ptr(), local_c.as_ptr());
+        let res2: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(raw2) }.to_str().unwrap()).unwrap();
+        rencal_bridge_free_string(raw2);
+        assert_eq!(res2["data"]["imported_count"], 0);
+        assert_eq!(res2["data"]["duplicate_count"], 1);
+        let local_evs = bridge.caldir.read().calendar("local").unwrap().events().unwrap();
+        assert_eq!(local_evs[0].event().attendees.len(), 1);
+
+        // Import into remote strips guests.
+        let remote_c = CString::new("remote").unwrap();
+        let raw3 = rencal_bridge_import_ics(&mut *bridge, path_c.as_ptr(), remote_c.as_ptr());
+        let res3: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(raw3) }.to_str().unwrap()).unwrap();
+        rencal_bridge_free_string(raw3);
+        assert_eq!(res3["data"]["imported_count"], 1);
+        let remote_evs = bridge.caldir.read().calendar("remote").unwrap().events().unwrap();
+        assert!(remote_evs[0].event().organizer.is_none());
+        assert!(remote_evs[0].event().attendees.is_empty());
     }
 }

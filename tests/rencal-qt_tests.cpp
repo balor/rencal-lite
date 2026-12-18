@@ -1119,6 +1119,143 @@ else:
             reloaded.waitForIdle();
         }
     }
+
+    void backendYearViewQuickAddIcsImportAndFocusSync() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        const QString provDir = dir.filePath("providers");
+        QVERIFY(QDir().mkpath(calData));
+        QVERIFY(QDir().mkpath(provDir));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        // Mock remote provider logging calls to test focus-return auto-sync cooldown.
+        const QString logPath = dir.filePath("focus_sync.log");
+        const QString provBin = QDir(provDir).filePath("caldir-provider-focusfake");
+        QVERIFY(write(
+            provBin,
+            QString("#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "req = json.loads(sys.stdin.readline())\n"
+                    "with open(%1, 'a') as f:\n"
+                    "    f.write(req.get('command', 'call') + '\\n')\n"
+                    "print(json.dumps({'status': 'success', 'data': []}))\n")
+                .arg("\"" + logPath + "\"")
+                .toUtf8()));
+        QVERIFY(QFile::setPermissions(
+            provBin,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                | QFileDevice::ReadOther | QFileDevice::ExeOther));
+
+        QVERIFY(QDir().mkpath(QDir(calData).filePath("remote/.caldir")));
+        QVERIFY(write(
+            QDir(calData).filePath("remote/.caldir/config.toml"),
+            "name = \"Remote\"\ncolor = \"#039be5\"\n[remote]\nprovider = \"focusfake\"\nfocusfake_id = \"r1\"\n"));
+
+        const QString icsPath = dir.filePath("sample.ics");
+        QVERIFY(write(
+            icsPath,
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:year-ics-1@test\r\nDTSTAMP:20260401T000000Z\r\n"
+            "DTSTART:20260710T100000Z\r\nDTEND:20260710T110000Z\r\n"
+            "SUMMARY:Summer Summit\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"));
+
+        // Ensure auto-sync env override isn't blocking focus sync test.
+        const bool hadNoAuto = qEnvironmentVariableIsSet("RENCAL_NO_AUTO_SYNC");
+        qunsetenv("RENCAL_NO_AUTO_SYNC");
+
+        {
+            Backend backend(caldirCfg, rencalCfg, provDir);
+            QSignalSpy syncSpy(&backend, &Backend::syncingChanged);
+            QTRY_VERIFY(syncSpy.count() >= 2);
+            QTRY_VERIFY(!backend.syncing());
+            backend.waitForIdle();
+
+            // 1. Natural-language quick-add parsing.
+            const auto q1 = backend.parseQuickAdd(
+                "Lunch with Alex tomorrow 13:00-14:30 @Bistro", "2026-04-15");
+            QCOMPARE(q1.value("summary").toString(), QString("Lunch with Alex"));
+            QCOMPARE(q1.value("startDate").toString(), QString("2026-04-16"));
+            QCOMPARE(q1.value("startMinutes").toInt(), 13 * 60);
+            QCOMPARE(q1.value("endMinutes").toInt(), 14 * 60 + 30);
+            QCOMPARE(q1.value("location").toString(), QString("Bistro"));
+            QCOMPARE(q1.value("isAllDay").toBool(), false);
+
+            const auto q2 = backend.parseQuickAdd("Standup Mon 9am for 30m", "2026-04-15");
+            QCOMPARE(q2.value("summary").toString(), QString("Standup"));
+            QCOMPARE(q2.value("startDate").toString(), QString("2026-04-20"));
+            QCOMPARE(q2.value("startMinutes").toInt(), 9 * 60);
+            QCOMPARE(q2.value("endMinutes").toInt(), 9 * 60 + 30);
+
+            const auto q3 = backend.parseQuickAdd("Offsite 2026-05-01 all day", "2026-04-15");
+            QCOMPARE(q3.value("summary").toString(), QString("Offsite"));
+            QCOMPARE(q3.value("startDate").toString(), QString("2026-05-01"));
+            QCOMPARE(q3.value("isAllDay").toBool(), true);
+
+            // 2. .ics preview & import into a local calendar.
+            backend.createLocalCalendar("Local", "#33b679");
+            QTRY_COMPARE(backend.calendarCount(), 2);
+            backend.waitForIdle();
+
+            backend.previewIcsFile("file://" + icsPath);
+            QTRY_COMPARE(backend.importPreview().value("totalCount").toInt(), 1);
+            QCOMPARE(backend.importPreview().value("fileName").toString(), QString("sample.ics"));
+
+            backend.importIcsFile(icsPath, "local");
+            QTRY_VERIFY(backend.importResultMessage().contains("1"));
+            backend.waitForIdle();
+
+            // 3. Year view renders 12 months with event color indicator on 2026-07-10.
+            backend.selectDate("2026-07-10");
+            backend.setViewMode(Backend::YearView);
+            backend.waitForIdle();
+            QCOMPARE(backend.headerTitle(), QString("2026"));
+
+            const auto months = backend.yearMonths(2026);
+            QCOMPARE(months.size(), 12);
+            const auto julyDays = months.at(6).toMap().value("days").toList();
+            bool foundSummitColor = false;
+            for (const QVariant &dv : julyDays) {
+                const auto dm = dv.toMap();
+                if (dm.value("dateKey").toString() == QString("2026-07-10")) {
+                    foundSummitColor = !dm.value("eventColors").toStringList().isEmpty();
+                    break;
+                }
+            }
+            QVERIFY(foundSummitColor);
+
+            backend.navigateNext();
+            QCOMPARE(backend.headerTitle(), QString("2027"));
+            backend.setDefaultView("year");
+            backend.waitForIdle();
+
+            // 4. Focus-return auto-sync respects cooldown, then syncs once elapsed.
+            QTRY_VERIFY(!backend.syncing());
+            QFile logFile(logPath);
+            QVERIFY(logFile.open(QIODevice::ReadOnly));
+            const int callsBefore = QString::fromUtf8(logFile.readAll()).split('\n', Qt::SkipEmptyParts).size();
+            logFile.close();
+            QVERIFY(callsBefore >= 1);
+
+            backend.onWindowFocused();
+            QCoreApplication::processEvents();
+            QVERIFY(!backend.syncing());
+
+            backend.setFocusSyncCooldownMs(0);
+            backend.onWindowFocused();
+            QTRY_VERIFY(!backend.syncing());
+            QTRY_VERIFY([&]() {
+                QFile f(logPath);
+                if (!f.open(QIODevice::ReadOnly)) return false;
+                return QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts).size() > callsBefore;
+            }());
+        }
+
+        if (hadNoAuto)
+            qputenv("RENCAL_NO_AUTO_SYNC", "1");
+    }
 };
 
 QTEST_MAIN(renCalTests)

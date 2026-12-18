@@ -806,6 +806,7 @@ dependencies = [
  "dirs 5.0.1",
  "futures-util",
  "iana-time-zone",
+ "icalendar",
  "parking_lot",
  "rayon",
  "serde",

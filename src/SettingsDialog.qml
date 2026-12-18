@@ -17,6 +17,7 @@ Popup {
     Material.roundedScale: Material.NotRounded
 
     property int tabIndex: 2
+    signal importIcsRequested()
     property string editingCalSlug: ""
     property string editingCalName: ""
     property string editingCalColor: ""
@@ -379,6 +380,16 @@ Popup {
                                 onClicked: {
                                     backend.createLocalCalendar(newCalField.text.trim(), "#7986cb")
                                     newCalField.text = ""
+                                }
+                            }
+
+                            RenButton {
+                                text: qsTr("Import .ics")
+                                variant: "ghost"
+                                uppercase: true
+                                onClicked: {
+                                    dlg.close()
+                                    dlg.importIcsRequested()
                                 }
                             }
                         }

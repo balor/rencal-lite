@@ -13,6 +13,7 @@
 #include <QLocale>
 #include <QMetaObject>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QRunnable>
 #include <QSet>
 #include <QUrl>
@@ -30,6 +31,13 @@ public:
 private:
     std::function<void()> m_fn;
 };
+
+QString normalizeLocalPath(const QString &pathOrUrl) {
+    const QString trimmed = pathOrUrl.trimmed();
+    if (trimmed.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive))
+        return QUrl(trimmed).toLocalFile();
+    return trimmed;
+}
 
 QJsonObject parseBridgeJson(char *raw, QString *errorOut) {
     if (!raw) {
@@ -156,6 +164,8 @@ void Backend::waitForIdle() {
 
 QString Backend::headerTitle() const {
     const QLocale loc;
+    if (m_viewMode == YearView)
+        return QString::number(m_activeDate.year());
     if (m_viewMode == DayView)
         return loc.toString(m_activeDate, QStringLiteral("dddd, MMMM d, yyyy"));
     const QDate ref = (m_viewMode == MonthView && m_visibleMonthDate.isValid()) ? m_visibleMonthDate : m_activeDate;
@@ -406,9 +416,13 @@ void Backend::loadSnapshotAndEvents() {
 
             if (!m_initialViewApplied) {
                 m_initialViewApplied = true;
-                const int targetMode = (m_defaultView == QStringLiteral("month"))
-                    ? MonthView
-                    : (m_defaultView == QStringLiteral("day") ? DayView : WeekView);
+                int targetMode = WeekView;
+                if (m_defaultView == QStringLiteral("month"))
+                    targetMode = MonthView;
+                else if (m_defaultView == QStringLiteral("day"))
+                    targetMode = DayView;
+                else if (m_defaultView == QStringLiteral("year"))
+                    targetMode = YearView;
                 if (m_viewMode != targetMode) {
                     m_viewMode = targetMode;
                     emit viewModeChanged();
@@ -478,7 +492,10 @@ void Backend::loadVisibleEventsFast() {
         : m_activeDate;
     QDate rangeStart;
     QDate rangeEnd;
-    if (m_viewMode == DayView) {
+    if (m_viewMode == YearView) {
+        rangeStart = QDate(anchor.year(), 1, 1);
+        rangeEnd = QDate(anchor.year() + 1, 1, 1);
+    } else if (m_viewMode == DayView) {
         rangeStart = anchor.addDays(-1);
         rangeEnd = anchor.addDays(2);
     } else if (m_viewMode == MonthView) {
@@ -563,9 +580,16 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
         return;
 
     const QDate anchor = centerDate.isValid() ? centerDate : m_activeDate;
-    const QDate monthStart(anchor.year(), anchor.month(), 1);
-    const QDate rangeStart = monthStart.addMonths(-3);
-    const QDate rangeEnd = monthStart.addMonths(4);
+    QDate rangeStart;
+    QDate rangeEnd;
+    if (m_viewMode == YearView) {
+        rangeStart = QDate(anchor.year(), 1, 1);
+        rangeEnd = QDate(anchor.year() + 1, 1, 1);
+    } else {
+        const QDate monthStart(anchor.year(), anchor.month(), 1);
+        rangeStart = monthStart.addMonths(-3);
+        rangeEnd = monthStart.addMonths(4);
+    }
     const QStringList slugs = visibleSlugs();
     const quint64 gen = ++m_loadGeneration;
 
@@ -691,7 +715,8 @@ void Backend::navigatePrev() {
         emit scrollMonthToDateRequested(next.toString(Qt::ISODate));
         return;
     }
-    if (m_viewMode == WeekView) next = m_activeDate.addDays(-7);
+    if (m_viewMode == YearView) next = m_activeDate.addYears(-1);
+    else if (m_viewMode == WeekView) next = m_activeDate.addDays(-7);
     else next = m_activeDate.addDays(-1);
     selectDate(next.toString(Qt::ISODate));
 }
@@ -708,7 +733,8 @@ void Backend::navigateNext() {
         emit scrollMonthToDateRequested(next.toString(Qt::ISODate));
         return;
     }
-    if (m_viewMode == WeekView) next = m_activeDate.addDays(7);
+    if (m_viewMode == YearView) next = m_activeDate.addYears(1);
+    else if (m_viewMode == WeekView) next = m_activeDate.addDays(7);
     else next = m_activeDate.addDays(1);
     selectDate(next.toString(Qt::ISODate));
 }
@@ -731,8 +757,9 @@ void Backend::selectDate(const QString &isoDate) {
     }
 
     const bool outsideLoaded = !m_loadedStart.isValid()
-        || d < m_loadedStart.addDays(28)
-        || d > m_loadedEnd.addDays(-28);
+        || (m_viewMode == YearView
+            ? (QDate(d.year(), 1, 1) < m_loadedStart || QDate(d.year(), 12, 31) >= m_loadedEnd)
+            : (d < m_loadedStart.addDays(28) || d > m_loadedEnd.addDays(-28)));
 
     if (outsideLoaded) {
         loadEventsForRange(d);
@@ -749,7 +776,7 @@ void Backend::selectDate(const QString &isoDate) {
 }
 
 void Backend::setViewMode(int mode) {
-    if (mode < MonthView || mode > DayView || mode == m_viewMode)
+    if (mode < MonthView || mode > YearView || mode == m_viewMode)
         return;
     m_viewMode = mode;
     emit viewModeChanged();
@@ -759,6 +786,11 @@ void Backend::setViewMode(int mode) {
         m_visibleMonthDate = m_activeDate;
         m_monthWeekModel.setFocusedMonth(m_activeDate.year(), m_activeDate.month());
         emit scrollMonthToDateRequested(QDate(m_activeDate.year(), m_activeDate.month(), 1).toString(Qt::ISODate));
+    } else if (m_viewMode == YearView) {
+        const QDate yStart(m_activeDate.year(), 1, 1);
+        const QDate yEnd(m_activeDate.year(), 12, 31);
+        if (!m_loadedStart.isValid() || yStart < m_loadedStart || yEnd >= m_loadedEnd)
+            loadEventsForRange(m_activeDate);
     }
     m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
 }
@@ -1246,6 +1278,7 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
             if (!self)
                 return;
             self->m_syncing = false;
+            self->m_lastSyncFinishedTimer.restart();
             if (!err.isEmpty()) {
                 self->m_syncStatusText = tr("Sync failed");
                 self->setError(err);
@@ -1654,11 +1687,16 @@ void Backend::setFirstDayOfWeek(const QString &day) {
 void Backend::setDefaultView(const QString &view) {
     if (!m_bridge)
         return;
-    if (view != QStringLiteral("month") && view != QStringLiteral("week") && view != QStringLiteral("day"))
+    if (view != QStringLiteral("month") && view != QStringLiteral("week")
+        && view != QStringLiteral("day") && view != QStringLiteral("year"))
         return;
-    const int targetMode = (view == QStringLiteral("month"))
-        ? MonthView
-        : (view == QStringLiteral("day") ? DayView : WeekView);
+    int targetMode = WeekView;
+    if (view == QStringLiteral("month"))
+        targetMode = MonthView;
+    else if (view == QStringLiteral("day"))
+        targetMode = DayView;
+    else if (view == QStringLiteral("year"))
+        targetMode = YearView;
     setViewMode(targetMode);
     if (view == m_defaultView)
         return;
@@ -1672,6 +1710,380 @@ void Backend::setDefaultView(const QString &view) {
             if (!err.isEmpty()) setError(err);
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::onWindowFocused() {
+    if (!m_bridge || !m_autoSyncEnabled || m_syncing || !m_initialSyncTriggered)
+        return;
+    if (!hasRemoteCalendars() || qEnvironmentVariableIsSet("RENCAL_NO_AUTO_SYNC"))
+        return;
+    if (m_lastSyncFinishedTimer.isValid() && m_lastSyncFinishedTimer.elapsed() < m_focusSyncCooldownMs)
+        return;
+    syncNow();
+}
+
+QVariantList Backend::yearMonths(int year) const {
+    const QLocale loc;
+    const QDate today = QDate::currentDate();
+    const bool mondayFirst = weekStartsMonday();
+
+    // Index event colors per day for the requested year.
+    QHash<QDate, QStringList> dayColors;
+    const QDate yearStart(year, 1, 1);
+    const QDate yearEnd(year, 12, 31);
+    for (const EventItem &ev : m_events) {
+        if (!ev.startDate.isValid() || ev.endDate < yearStart || ev.startDate > yearEnd)
+            continue;
+        const QDate from = std::max(ev.startDate, yearStart);
+        const QDate to = std::min(ev.endDate, yearEnd);
+        for (QDate d = from; d <= to; d = d.addDays(1)) {
+            auto &colors = dayColors[d];
+            if (colors.size() < 3 && !colors.contains(ev.color))
+                colors.append(ev.color);
+        }
+    }
+
+    QVariantList months;
+    months.reserve(12);
+    for (int m = 1; m <= 12; ++m) {
+        const QDate first(year, m, 1);
+        const int offset = mondayFirst ? (first.dayOfWeek() - 1) : (first.dayOfWeek() % 7);
+        const QDate gridStart = first.addDays(-offset);
+
+        QVariantList days;
+        days.reserve(42);
+        for (int i = 0; i < 42; ++i) {
+            const QDate d = gridStart.addDays(i);
+            days.append(QVariantMap{
+                {"dateKey", d.toString(Qt::ISODate)},
+                {"day", d.day()},
+                {"inMonth", d.month() == m},
+                {"isToday", d == today},
+                {"isSelected", d == m_activeDate},
+                {"eventColors", dayColors.value(d)},
+            });
+        }
+        months.append(QVariantMap{
+            {"month", m},
+            {"name", loc.monthName(m, QLocale::LongFormat).toUpper()},
+            {"days", days},
+        });
+    }
+    return months;
+}
+
+QVariantMap Backend::parseQuickAdd(const QString &text, const QString &refDateIso) const {
+    QDate ref = QDate::fromString(refDateIso, Qt::ISODate);
+    if (!ref.isValid())
+        ref = m_activeDate.isValid() ? m_activeDate : QDate::currentDate();
+
+    QString working = text.trimmed();
+    QDate startDate = ref;
+    int startMinutes = 9 * 60;
+    int endMinutes = 10 * 60;
+    bool isAllDay = false;
+    bool hasTime = false;
+    bool hasEnd = false;
+    bool matched = false;
+    QString location;
+
+    auto stripMatch = [&](const QRegularExpressionMatch &m) {
+        working.replace(m.capturedStart(), m.capturedLength(), QStringLiteral(" "));
+    };
+
+    // 1. Location: @"Room 302" or @Office
+    {
+        static const QRegularExpression reQuotedLoc(QStringLiteral(R"(@\"([^\"]+)\")"));
+        auto m = reQuotedLoc.match(working);
+        if (m.hasMatch()) {
+            location = m.captured(1).trimmed();
+            stripMatch(m);
+            matched = true;
+        } else {
+            static const QRegularExpression reLoc(QStringLiteral(R"((?:^|\s)@([^\s,;]+))"));
+            m = reLoc.match(working);
+            if (m.hasMatch()) {
+                location = m.captured(1).trimmed();
+                stripMatch(m);
+                matched = true;
+            }
+        }
+    }
+
+    // 2. All-day keyword
+    {
+        static const QRegularExpression reAllDay(
+            QStringLiteral(R"(\b(?:all[\s-]?day|ca[lł]y\s+dzie[nń])\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto m = reAllDay.match(working);
+        if (m.hasMatch()) {
+            isAllDay = true;
+            matched = true;
+            stripMatch(m);
+        }
+    }
+
+    // 3. Explicit ISO date YYYY-MM-DD
+    {
+        static const QRegularExpression reIso(QStringLiteral(R"(\b(\d{4})-(\d{2})-(\d{2})\b)"));
+        auto m = reIso.match(working);
+        if (m.hasMatch()) {
+            const QDate d(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt());
+            if (d.isValid()) {
+                startDate = d;
+                matched = true;
+                stripMatch(m);
+            }
+        }
+    }
+
+    // 4. Relative day words (today / tomorrow / weekday)
+    {
+        const QDate baseToday = QDate::fromString(refDateIso, Qt::ISODate).isValid()
+            ? ref
+            : QDate::currentDate();
+        static const QRegularExpression reToday(
+            QStringLiteral(R"(\b(?:today|dzi[sś])\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reTomorrow(
+            QStringLiteral(R"(\b(?:tomorrow|tmrw|jutro)\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reWeekday(
+            QStringLiteral(R"(\b(?:(next)\s+)?(monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun)\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+
+        if (auto m = reToday.match(working); m.hasMatch()) {
+            startDate = baseToday;
+            matched = true;
+            stripMatch(m);
+        } else if (auto m = reTomorrow.match(working); m.hasMatch()) {
+            startDate = baseToday.addDays(1);
+            matched = true;
+            stripMatch(m);
+        } else if (auto m = reWeekday.match(working); m.hasMatch()) {
+            const bool forceNext = !m.captured(1).isEmpty();
+            const QString wd = m.captured(2).toLower();
+            int targetDow = 1;
+            if (wd.startsWith(QStringLiteral("mon"))) targetDow = 1;
+            else if (wd.startsWith(QStringLiteral("tue"))) targetDow = 2;
+            else if (wd.startsWith(QStringLiteral("wed"))) targetDow = 3;
+            else if (wd.startsWith(QStringLiteral("thu"))) targetDow = 4;
+            else if (wd.startsWith(QStringLiteral("fri"))) targetDow = 5;
+            else if (wd.startsWith(QStringLiteral("sat"))) targetDow = 6;
+            else if (wd.startsWith(QStringLiteral("sun"))) targetDow = 7;
+
+            int delta = (targetDow - baseToday.dayOfWeek() + 7) % 7;
+            if (delta == 0 || forceNext)
+                delta += 7;
+            startDate = baseToday.addDays(delta);
+            matched = true;
+            stripMatch(m);
+        }
+    }
+
+    auto toMinutes = [](int h, int min, const QString &ampm) -> int {
+        const QString p = ampm.toLower();
+        if (p == QStringLiteral("pm") && h < 12)
+            h += 12;
+        else if (p == QStringLiteral("am") && h == 12)
+            h = 0;
+        if (h < 0 || h > 23 || min < 0 || min > 59)
+            return -1;
+        return h * 60 + min;
+    };
+
+    // 5. Time range: 13:00-14:30, 9am-10:30am, 9-10am, 14:00 to 15:30
+    {
+        static const QRegularExpression reRange(
+            QStringLiteral(R"(\b(?:at\s+|o\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto m = reRange.match(working);
+        if (m.hasMatch()) {
+            const bool hasAnyColonOrMeridiem = !m.captured(2).isEmpty() || !m.captured(3).isEmpty()
+                || !m.captured(5).isEmpty() || !m.captured(6).isEmpty();
+            if (hasAnyColonOrMeridiem) {
+                QString startAmPm = m.captured(3);
+                const QString endAmPm = m.captured(6);
+                if (startAmPm.isEmpty() && !endAmPm.isEmpty())
+                    startAmPm = endAmPm;
+                const int s = toMinutes(m.captured(1).toInt(), m.captured(2).toInt(), startAmPm);
+                const int e = toMinutes(m.captured(4).toInt(), m.captured(5).toInt(), endAmPm);
+                if (s >= 0 && e > s) {
+                    startMinutes = s;
+                    endMinutes = e;
+                    hasTime = true;
+                    hasEnd = true;
+                    isAllDay = false;
+                    matched = true;
+                    stripMatch(m);
+                }
+            }
+        }
+    }
+
+    // 6. Single time: at 14:30, 14:30, 9am, 2:30pm
+    if (!hasTime) {
+        static const QRegularExpression reSingle(
+            QStringLiteral(R"(\b(?:at\s+|o\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(?:at\s+|o\s+)?(\d{1,2}):(\d{2})\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto m = reSingle.match(working);
+        if (m.hasMatch()) {
+            int s = -1;
+            if (!m.captured(1).isEmpty())
+                s = toMinutes(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3));
+            else if (!m.captured(4).isEmpty())
+                s = toMinutes(m.captured(4).toInt(), m.captured(5).toInt(), {});
+            if (s >= 0) {
+                startMinutes = s;
+                endMinutes = std::min(24 * 60, s + 60);
+                hasTime = true;
+                isAllDay = false;
+                matched = true;
+                stripMatch(m);
+            }
+        }
+    }
+
+    // 7. Duration: for 30m, for 2h, 1h30m
+    if (!hasEnd) {
+        static const QRegularExpression reDur(
+            QStringLiteral(R"(\b(?:for\s+)?(?:(\d+)\s*h(?:ours?|r)?(?:\s*(\d+)\s*m(?:in(?:utes?)?)?)?|(\d+)\s*m(?:in(?:utes?)?)?)\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto m = reDur.match(working);
+        if (m.hasMatch()) {
+            const int hours = m.captured(1).toInt();
+            const int mins = !m.captured(2).isEmpty() ? m.captured(2).toInt() : m.captured(3).toInt();
+            const int total = hours * 60 + mins;
+            if (total >= 15 && total <= 12 * 60) {
+                endMinutes = std::min(24 * 60, startMinutes + total);
+                hasEnd = true;
+                matched = true;
+                stripMatch(m);
+            }
+        }
+    }
+
+    const QString summary = working.simplified();
+    return QVariantMap{
+        {"summary", summary},
+        {"startDate", startDate.toString(Qt::ISODate)},
+        {"endDate", startDate.toString(Qt::ISODate)},
+        {"startMinutes", startMinutes},
+        {"endMinutes", endMinutes},
+        {"isAllDay", isAllDay},
+        {"location", location},
+        {"matched", matched},
+    };
+}
+
+void Backend::previewIcsFile(const QString &filePathOrUrl) {
+    if (!m_bridge)
+        return;
+    const QString localPath = normalizeLocalPath(filePathOrUrl);
+    if (localPath.isEmpty())
+        return;
+    m_importingIcs = true;
+    m_importResultMessage.clear();
+    m_importPreview.clear();
+    emit importStateChanged();
+
+    const QByteArray pathBytes = localPath.toUtf8();
+    m_pool.start(new FnTask([this, pathBytes, localPath] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_preview_ics(m_bridge.get(), pathBytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, env, err, localPath] {
+            m_importingIcs = false;
+            if (!err.isEmpty()) {
+                m_importResultMessage = err;
+                m_importPreview.clear();
+                emit importStateChanged();
+                return;
+            }
+            const QJsonObject data = env.value("data").toObject();
+            QVariantList evList;
+            for (const auto &v : data.value("events").toArray()) {
+                const auto o = v.toObject();
+                evList.append(QVariantMap{
+                    {"uid", o.value("uid").toString()},
+                    {"summary", o.value("summary").toString()},
+                    {"startDate", o.value("start_date").toString()},
+                    {"isAllDay", o.value("is_all_day").toBool()},
+                    {"hasGuests", o.value("has_guests").toBool()},
+                });
+            }
+            m_importPreview = QVariantMap{
+                {"path", localPath},
+                {"fileName", data.value("file_name").toString()},
+                {"totalCount", data.value("total_count").toInt()},
+                {"skippedCount", data.value("skipped_count").toInt()},
+                {"hasGuests", data.value("has_guests").toBool()},
+                {"events", evList},
+            };
+            m_importResultMessage.clear();
+            emit importStateChanged();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::importIcsFile(const QString &filePathOrUrl, const QString &calendarSlug) {
+    if (!m_bridge || calendarSlug.isEmpty())
+        return;
+    const QString localPath = normalizeLocalPath(filePathOrUrl);
+    if (localPath.isEmpty())
+        return;
+    m_importingIcs = true;
+    m_importResultMessage.clear();
+    emit importStateChanged();
+
+    const QByteArray pathBytes = localPath.toUtf8();
+    const QByteArray slugBytes = calendarSlug.toUtf8();
+    m_pool.start(new FnTask([this, pathBytes, slugBytes, calendarSlug] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_import_ics(m_bridge.get(), pathBytes.constData(), slugBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, env, err, calendarSlug] {
+            m_importingIcs = false;
+            if (!err.isEmpty()) {
+                m_importResultMessage = err;
+                setError(err);
+                emit importStateChanged();
+                return;
+            }
+            const QJsonObject data = env.value("data").toObject();
+            const int imported = data.value("imported_count").toInt();
+            const int duplicates = data.value("duplicate_count").toInt();
+            const QString firstDate = data.value("first_date").toString();
+            if (duplicates > 0) {
+                m_importResultMessage = tr("Imported %1 events (%2 duplicates skipped).")
+                    .arg(imported)
+                    .arg(duplicates);
+            } else {
+                m_importResultMessage = tr("Imported %1 events.").arg(imported);
+            }
+            setError({});
+            emit importStateChanged();
+            if (!firstDate.isEmpty() && imported > 0)
+                selectDate(firstDate);
+            loadEventsForCurrentRange();
+            if (imported > 0)
+                scheduleAutoSyncForSlugs({calendarSlug});
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::clearImportState() {
+    m_importingIcs = false;
+    m_importPreview.clear();
+    m_importResultMessage.clear();
+    emit importStateChanged();
+}
+
+void Backend::requestIcsImport(const QString &filePathOrUrl) {
+    const QString localPath = normalizeLocalPath(filePathOrUrl);
+    if (!localPath.isEmpty())
+        emit icsImportRequested(localPath);
 }
 
 void Backend::openExternalUrl(const QString &url) {

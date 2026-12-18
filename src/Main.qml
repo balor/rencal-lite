@@ -25,7 +25,19 @@ ApplicationWindow {
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
-    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
+    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || importDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
+
+    onActiveChanged: {
+        if (active)
+            backend.onWindowFocused()
+    }
+
+    Connections {
+        target: backend
+        function onIcsImportRequested(path) {
+            importDialog.openForFile(path)
+        }
+    }
 
     Shortcut { sequence: "Ctrl+B"; onActivated: backend.toggleSidebar() }
     Shortcut { sequence: "Ctrl+K"; onActivated: searchDialog.open() }
@@ -41,8 +53,11 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.setViewMode(1) }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: backend.setViewMode(2) }
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: backend.setViewMode(2) }
+    Shortcut { sequence: "Y"; enabled: !win.typing; onActivated: backend.setViewMode(3) }
+    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: backend.setViewMode(3) }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false) }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false) }
+    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: eventDialog.openForQuickAdd(backend.activeDateKey) }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.syncNow() }
     Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
@@ -224,13 +239,15 @@ ApplicationWindow {
                             onClicked: groupMenu.opened ? groupMenu.close() : groupMenu.open()
                         }
 
-                        // View mode dropdown (Month / Week / Day)
+                        // View mode dropdown (Month / Week / Day / Year)
                         RenButton {
                             id: viewModeBtn
                             objectName: "viewModeButton"
                             text: backend.viewMode === 0
                                 ? qsTr("Month")
-                                : (backend.viewMode === 1 ? qsTr("Week") : qsTr("Day"))
+                                : (backend.viewMode === 1
+                                    ? qsTr("Week")
+                                    : (backend.viewMode === 2 ? qsTr("Day") : qsTr("Year")))
                             variant: "secondary"
                             uppercase: true
                             trailingIconName: "chevron-down"
@@ -352,7 +369,7 @@ ApplicationWindow {
                 StackLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    currentIndex: backend.viewMode === 0 ? 0 : 1
+                    currentIndex: backend.viewMode === 0 ? 0 : (backend.viewMode === 3 ? 2 : 1)
 
                     MonthCalendarView {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
@@ -378,6 +395,17 @@ ApplicationWindow {
                         }
                         onCreateRangeSelected: function(dateKey, startMinutes, endMinutes) {
                             eventDialog.openForCreate(dateKey, startMinutes, false, dateKey, endMinutes)
+                        }
+                    }
+
+                    YearCalendarView {
+                        onDaySelected: function(dateKey, openDayView) {
+                            backend.selectDate(dateKey)
+                            backend.setViewMode(openDayView ? 2 : 1)
+                        }
+                        onMonthSelected: function(dateKey) {
+                            backend.selectDate(dateKey)
+                            backend.setViewMode(0)
                         }
                     }
                 }
@@ -410,7 +438,8 @@ ApplicationWindow {
                 model: [
                     { mode: 0, label: qsTr("Month"), key: "M" },
                     { mode: 1, label: qsTr("Week"), key: "W" },
-                    { mode: 2, label: qsTr("Day"), key: "D" }
+                    { mode: 2, label: qsTr("Day"), key: "D" },
+                    { mode: 3, label: qsTr("Year"), key: "Y" }
                 ]
                 delegate: Rectangle {
                     id: vmItem
@@ -644,7 +673,60 @@ ApplicationWindow {
         }
     }
 
-    SettingsDialog { id: settingsDialog }
+    SettingsDialog {
+        id: settingsDialog
+        onImportIcsRequested: importDialog.openPicker()
+    }
+
+    ImportDialog { id: importDialog }
+
+    // Window-wide .ics drag-and-drop overlay
+    DropArea {
+        id: icsDropArea
+        anchors.fill: parent
+        onEntered: function(drag) {
+            let hasIcs = false
+            if (drag.hasUrls) {
+                for (let i = 0; i < drag.urls.length; ++i) {
+                    if (drag.urls[i].toString().toLowerCase().endsWith(".ics")) {
+                        hasIcs = true
+                        break
+                    }
+                }
+            }
+            drag.accepted = hasIcs
+        }
+        onDropped: function(drop) {
+            if (!drop.hasUrls)
+                return
+            for (let i = 0; i < drop.urls.length; ++i) {
+                const u = drop.urls[i].toString()
+                if (u.toLowerCase().endsWith(".ics")) {
+                    importDialog.openForFile(u)
+                    break
+                }
+            }
+        }
+
+        Rectangle {
+            visible: icsDropArea.containsDrag
+            anchors.fill: parent
+            anchors.margins: 12
+            radius: 0
+            color: Qt.alpha(theme.background, 0.86)
+            border.color: theme.accent
+            border.width: 2
+
+            Label {
+                anchors.centerIn: parent
+                text: qsTr("Drop .ics file to import")
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                font.capitalization: Font.AllUppercase
+                color: theme.accent
+            }
+        }
+    }
 
     // Right-click event context menu
     Popup {
@@ -823,10 +905,10 @@ ApplicationWindow {
                 Label { text: qsTr("Go to today"); color: theme.foreground }
                 Label { text: "J / K"; font.weight: Font.DemiBold; color: theme.accent }
                 Label { text: qsTr("Next / previous period"); color: theme.foreground }
-                Label { text: "M / W / D"; font.weight: Font.DemiBold; color: theme.accent }
-                Label { text: qsTr("Month / Week / Day view"); color: theme.foreground }
-                Label { text: "N"; font.weight: Font.DemiBold; color: theme.accent }
-                Label { text: qsTr("New event"); color: theme.foreground }
+                Label { text: "M / W / D / Y"; font.weight: Font.DemiBold; color: theme.accent }
+                Label { text: qsTr("Month / Week / Day / Year view"); color: theme.foreground }
+                Label { text: "N / A"; font.weight: Font.DemiBold; color: theme.accent }
+                Label { text: qsTr("New event / Quick add"); color: theme.foreground }
                 Label { text: "Ctrl+K / /"; font.weight: Font.DemiBold; color: theme.accent }
                 Label { text: qsTr("Search events"); color: theme.foreground }
                 Label { text: "Ctrl+B"; font.weight: Font.DemiBold; color: theme.accent }
