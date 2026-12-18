@@ -2,8 +2,8 @@ mod cache;
 
 use cache::PersistentEventCache;
 use caldir_core::{
-    Caldir, CalendarConfig, DateRange, Event, EventChange, EventInstanceId, EventTime,
-    ParticipationStatus, ProviderRegistry, Status, TimeFormat, expand_in_range,
+    Caldir, Calendar, CalendarConfig, Connection, DateRange, Event, EventChange, EventInstanceId,
+    EventTime, ParticipationStatus, ProviderRegistry, Remote, Status, TimeFormat, expand_in_range,
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use futures_util::{StreamExt, stream};
@@ -14,14 +14,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-const SYNC_CONCURRENCY: usize = 8;
+const SYNC_CONCURRENCY: usize = 16;
 const MASS_DELETE_THRESHOLD: u32 = 10;
 
 pub struct RencalBridge {
     caldir: RwLock<Caldir>,
     rencal_config_path: PathBuf,
-    cache: PersistentEventCache,
+    cache: Arc<PersistentEventCache>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -156,6 +157,7 @@ struct SyncFailureDto {
 #[derive(Serialize)]
 struct SyncResultDto {
     synced_calendars: usize,
+    changed_calendars: usize,
     failures: Vec<SyncFailureDto>,
 }
 
@@ -602,9 +604,12 @@ pub extern "C" fn rencal_bridge_init(
         isolated,
     );
 
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(4, 16))
+        .unwrap_or(8);
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .worker_threads(4)
+        .worker_threads(workers)
         .build()
     else {
         return std::ptr::null_mut();
@@ -613,7 +618,7 @@ pub extern "C" fn rencal_bridge_init(
     Box::into_raw(Box::new(RencalBridge {
         caldir: RwLock::new(caldir),
         rencal_config_path: rencal_path,
-        cache: PersistentEventCache::new(cache_path),
+        cache: Arc::new(PersistentEventCache::new(cache_path)),
         rt,
     }))
 }
@@ -1075,70 +1080,166 @@ pub extern "C" fn rencal_bridge_delete_event(
     }
 }
 
+fn extract_remote_params(
+    remote_cfg: &caldir_core::RemoteConfig,
+) -> caldir_core::RemoteConfigParams {
+    let mut val = serde_json::to_value(remote_cfg).unwrap_or(serde_json::Value::Null);
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("provider");
+    }
+    serde_json::from_value(val).unwrap_or_default()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rencal_bridge_sync(bridge: *mut RencalBridge) -> *mut c_char {
     if bridge.is_null() {
         return err_json("bridge not initialized");
     }
     let bridge = unsafe { &*bridge };
-    let connections = bridge.caldir.read().connections();
+    let profile = std::env::var_os("RENCAL_PROFILE").is_some();
+    let total_t0 = Instant::now();
+
+    // Fast metadata-only scan (<1ms) to discover remote calendars and resolve providers
+    // without sequentially parsing 16MB+ of `.caldir/state/bases/*.ics` up front.
+    let remote_specs: Vec<(String, PathBuf, Result<Remote, String>)> = {
+        let guard = bridge.caldir.read();
+        let data_dir = guard.config().data_dir();
+        list_calendar_configs_fast(&data_dir)
+            .into_iter()
+            .filter_map(|cal| {
+                let remote_cfg = cal.config.as_ref()?.remote_config()?.clone();
+                let cal_path = data_dir.join(&cal.slug);
+                let params = extract_remote_params(&remote_cfg);
+                let remote_res = guard
+                    .provider(remote_cfg.provider_slug())
+                    .map(|p| Remote::new(p.clone(), params))
+                    .map_err(|e| format!("{e}"));
+                Some((cal.slug, cal_path, remote_res))
+            })
+            .collect()
+    };
+
     let range = DateRange::default_sync_window();
+    let cache = bridge.cache.clone();
 
-    let results: Vec<Result<(), SyncFailureDto>> = bridge.rt.block_on(async {
-        stream::iter(connections)
-            .map(|conn_res| {
-                let range = &range;
-                let cache = &bridge.cache;
+    // True multi-threaded parallelism: each calendar loads its CalendarState on a blocking
+    // thread, diffs against remote concurrently, and skips apply_incoming/outgoing when empty.
+    let results: Vec<Result<bool, SyncFailureDto>> = bridge.rt.block_on(async {
+        stream::iter(remote_specs)
+            .map(|(slug, cal_path, remote_res)| {
+                let range = range.clone();
+                let cache = cache.clone();
                 async move {
-                    let mut connection = conn_res.map_err(|e| SyncFailureDto {
-                        calendar_slug: None,
-                        message: format!("{e}"),
-                    })?;
-                    let slug = connection
-                        .local()
-                        .slug()
-                        .unwrap_or("unknown")
-                        .to_string();
+                    let handle = tokio::spawn(async move {
+                        let t0 = Instant::now();
+                        let remote = remote_res.map_err(|msg| SyncFailureDto {
+                            calendar_slug: Some(slug.clone()),
+                            message: msg,
+                        })?;
 
-                    let diff = connection.diff(range).await.map_err(|e| SyncFailureDto {
-                        calendar_slug: Some(slug.clone()),
-                        message: format!("{e}"),
-                    })?;
+                        let load_t0 = Instant::now();
+                        let cal_slug = slug.clone();
+                        let calendar = tokio::task::spawn_blocking(move || Calendar::load(&cal_path))
+                            .await
+                            .map_err(|e| SyncFailureDto {
+                                calendar_slug: Some(cal_slug.clone()),
+                                message: format!("sync task join failed: {e}"),
+                            })?
+                            .map_err(|e| SyncFailureDto {
+                                calendar_slug: Some(cal_slug),
+                                message: format!("{e}"),
+                            })?;
+                        let load_ms = load_t0.elapsed().as_millis();
 
-                    let pulled = connection.apply_incoming_diff(&diff);
-                    cache.mark_stale(Some(&slug));
-                    pulled.map_err(|e| SyncFailureDto {
-                        calendar_slug: Some(slug.clone()),
-                        message: format!("{e}"),
-                    })?;
+                        let mut connection = Connection::new(calendar, remote);
 
-                    if !connection.read_only() {
-                        let delete_count = diff
-                            .outgoing()
-                            .iter()
-                            .filter(|c| matches!(c, EventChange::Delete(_)))
-                            .count() as u32;
-                        if delete_count < MASS_DELETE_THRESHOLD {
-                            let pushed = connection.apply_outgoing_diff(&diff).await;
+                        let diff_t0 = Instant::now();
+                        let diff = connection.diff(&range).await.map_err(|e| SyncFailureDto {
+                            calendar_slug: Some(slug.clone()),
+                            message: format!("{e}"),
+                        })?;
+                        let diff_ms = diff_t0.elapsed().as_millis();
+                        let in_count = diff.incoming().len();
+                        let out_count = diff.outgoing().len();
+
+                        let mut changed = false;
+                        let mut pull_ms = 0u128;
+                        let mut push_ms = 0u128;
+
+                        if in_count > 0 {
+                            let pull_t0 = Instant::now();
+                            let pull_res = tokio::task::block_in_place(|| {
+                                connection.apply_incoming_diff(&diff)
+                            });
+                            pull_ms = pull_t0.elapsed().as_millis();
                             cache.mark_stale(Some(&slug));
-                            pushed.map_err(|e| SyncFailureDto {
+                            changed = true;
+                            pull_res.map_err(|e| SyncFailureDto {
                                 calendar_slug: Some(slug.clone()),
                                 message: format!("{e}"),
                             })?;
                         }
+
+                        if !connection.read_only() && out_count > 0 {
+                            let delete_count = diff
+                                .outgoing()
+                                .iter()
+                                .filter(|c| matches!(c, EventChange::Delete(_)))
+                                .count() as u32;
+                            if delete_count < MASS_DELETE_THRESHOLD {
+                                let push_t0 = Instant::now();
+                                let push_res = connection.apply_outgoing_diff(&diff).await;
+                                push_ms = push_t0.elapsed().as_millis();
+                                cache.mark_stale(Some(&slug));
+                                changed = true;
+                                push_res.map_err(|e| SyncFailureDto {
+                                    calendar_slug: Some(slug.clone()),
+                                    message: format!("{e}"),
+                                })?;
+                            }
+                        }
+
+                        if profile {
+                            eprintln!(
+                                "[profile] sync {slug}: load={load_ms}ms diff={diff_ms}ms (in={in_count} out={out_count}) pull={pull_ms}ms push={push_ms}ms total={}ms",
+                                t0.elapsed().as_millis()
+                            );
+                        }
+                        Ok(changed)
+                    });
+
+                    match handle.await {
+                        Ok(res) => res,
+                        Err(e) => Err(SyncFailureDto {
+                            calendar_slug: None,
+                            message: format!("sync task panicked: {e}"),
+                        }),
                     }
-                    Ok(())
                 }
             })
-            .buffered(SYNC_CONCURRENCY)
+            .buffer_unordered(SYNC_CONCURRENCY)
             .collect()
             .await
     });
 
     let synced_calendars = results.iter().filter(|r| r.is_ok()).count();
+    let changed_calendars = results
+        .iter()
+        .filter(|r| matches!(r, Ok(true)))
+        .count();
     let failures: Vec<SyncFailureDto> = results.into_iter().filter_map(Result::err).collect();
+
+    if profile {
+        eprintln!(
+            "[profile] sync ALL: total={}ms (calendars={synced_calendars} changed={changed_calendars} failures={})",
+            total_t0.elapsed().as_millis(),
+            failures.len()
+        );
+    }
+
     ok_json(SyncResultDto {
         synced_calendars,
+        changed_calendars,
         failures,
     })
 }

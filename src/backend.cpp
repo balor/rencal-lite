@@ -1001,6 +1001,7 @@ void Backend::syncNow() {
             } else {
                 const QJsonObject data = env.value("data").toObject();
                 const QJsonArray failures = data.value("failures").toArray();
+                const int changedCalendars = data.value("changed_calendars").toInt(0);
                 if (failures.isEmpty()) {
                     self->m_syncStatusText = tr("Up-to-date");
                     self->setError({});
@@ -1008,7 +1009,8 @@ void Backend::syncNow() {
                     self->m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
                     self->setError(failures.first().toObject().value("message").toString());
                 }
-                self->loadEventsForCurrentRange();
+                if (changedCalendars > 0)
+                    self->loadEventsForCurrentRange();
             }
             emit self->syncingChanged();
         }, Qt::QueuedConnection);
