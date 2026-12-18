@@ -109,6 +109,10 @@ Backend::Backend(
     });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_watchDebounce, qOverload<>(&QTimer::start));
 
+    m_autoSyncDebounce.setSingleShot(true);
+    m_autoSyncDebounce.setInterval(250);
+    connect(&m_autoSyncDebounce, &QTimer::timeout, this, &Backend::flushPendingSync);
+
     // Pre-populate calendar structure immediately so the grid chrome renders on frame 0
     // while events cold-load in the background with animated skeletons.
     m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
@@ -269,6 +273,46 @@ bool Backend::hasRemoteCalendars() const {
             return true;
     }
     return false;
+}
+
+bool Backend::isRemoteCalendar(const QString &slug) const {
+    for (const CalendarInfo &c : m_calendars) {
+        if (c.slug == slug)
+            return !c.provider.isEmpty();
+    }
+    return false;
+}
+
+void Backend::scheduleAutoSyncForSlugs(const QStringList &slugs) {
+    if (!m_bridge || !m_autoSyncEnabled || qEnvironmentVariableIsSet("RENCAL_NO_AUTO_SYNC"))
+        return;
+    bool addedAny = false;
+    for (const QString &slug : slugs) {
+        if (!slug.isEmpty() && isRemoteCalendar(slug)) {
+            m_pendingSyncSlugs.insert(slug);
+            addedAny = true;
+        }
+    }
+    if (!addedAny)
+        return;
+    if (!m_syncing)
+        m_autoSyncDebounce.start();
+}
+
+void Backend::flushPendingSync() {
+    if (!m_bridge || m_syncing)
+        return;
+    if (m_pendingFullSync) {
+        m_pendingFullSync = false;
+        m_pendingSyncSlugs.clear();
+        startSync({});
+        return;
+    }
+    if (!m_pendingSyncSlugs.isEmpty()) {
+        const QStringList slugs(m_pendingSyncSlugs.begin(), m_pendingSyncSlugs.end());
+        m_pendingSyncSlugs.clear();
+        startSync(slugs);
+    }
 }
 
 void Backend::setError(const QString &msg) {
@@ -748,11 +792,12 @@ void Backend::createEvent(const QVariantMap &input) {
     obj["start_minutes"] = input.value("startMinutes").toInt();
     obj["end_minutes"] = input.value("endMinutes").toInt();
 
+    const QString calSlug = input.value("calendarSlug").toString();
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    m_pool.start(new FnTask([this, payload] {
+    m_pool.start(new FnTask([this, payload, calSlug] {
         QString err;
         parseBridgeJson(rencal_bridge_create_event(m_bridge.get(), payload.constData()), &err);
-        QMetaObject::invokeMethod(this, [this, err] {
+        QMetaObject::invokeMethod(this, [this, err, calSlug] {
             if (!err.isEmpty()) {
                 setError(err);
                 return;
@@ -760,6 +805,7 @@ void Backend::createEvent(const QVariantMap &input) {
             setError({});
             emit eventSaved();
             loadEventsForCurrentRange();
+            scheduleAutoSyncForSlugs({calSlug});
         }, Qt::QueuedConnection);
     }));
 }
@@ -782,11 +828,15 @@ void Backend::updateEvent(const QVariantMap &input) {
     obj["start_minutes"] = input.value("startMinutes").toInt();
     obj["end_minutes"] = input.value("endMinutes").toInt();
 
+    QStringList syncSlugs{input.value("calendarSlug").toString()};
+    if (input.contains("newCalendarSlug"))
+        syncSlugs.append(input.value("newCalendarSlug").toString());
+
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    m_pool.start(new FnTask([this, payload] {
+    m_pool.start(new FnTask([this, payload, syncSlugs] {
         QString err;
         parseBridgeJson(rencal_bridge_update_event(m_bridge.get(), payload.constData()), &err);
-        QMetaObject::invokeMethod(this, [this, err] {
+        QMetaObject::invokeMethod(this, [this, err, syncSlugs] {
             if (!err.isEmpty()) {
                 setError(err);
                 return;
@@ -794,6 +844,7 @@ void Backend::updateEvent(const QVariantMap &input) {
             setError({});
             emit eventSaved();
             loadEventsForCurrentRange();
+            scheduleAutoSyncForSlugs(syncSlugs);
         }, Qt::QueuedConnection);
     }));
 }
@@ -814,11 +865,12 @@ void Backend::persistEventChange(const EventItem &ev) {
     obj["start_minutes"] = ev.startMinutes;
     obj["end_minutes"] = ev.endMinutes;
 
+    const QString calSlug = ev.calendarSlug;
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    m_pool.start(new FnTask([this, payload] {
+    m_pool.start(new FnTask([this, payload, calSlug] {
         QString err;
         parseBridgeJson(rencal_bridge_update_event(m_bridge.get(), payload.constData()), &err);
-        QMetaObject::invokeMethod(this, [this, err] {
+        QMetaObject::invokeMethod(this, [this, err, calSlug] {
             if (!err.isEmpty()) {
                 setError(err);
                 loadEventsForCurrentRange();
@@ -828,6 +880,7 @@ void Backend::persistEventChange(const EventItem &ev) {
             emit eventSaved();
             // Refresh from caldir so recurring instance IDs and timestamps stay exact.
             loadEventsForCurrentRange();
+            scheduleAutoSyncForSlugs({calSlug});
         }, Qt::QueuedConnection);
     }));
 }
@@ -930,10 +983,10 @@ void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
         return;
     const QByteArray slugBytes = calendarSlug.toUtf8();
     const QByteArray idBytes = eventId.toUtf8();
-    m_pool.start(new FnTask([this, slugBytes, idBytes] {
+    m_pool.start(new FnTask([this, slugBytes, idBytes, calendarSlug] {
         QString err;
         parseBridgeJson(rencal_bridge_delete_event(m_bridge.get(), slugBytes.constData(), idBytes.constData()), &err);
-        QMetaObject::invokeMethod(this, [this, err] {
+        QMetaObject::invokeMethod(this, [this, err, calendarSlug] {
             if (!err.isEmpty()) {
                 setError(err);
                 return;
@@ -941,6 +994,7 @@ void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
             setError({});
             clearSelectedEvent();
             loadEventsForCurrentRange();
+            scheduleAutoSyncForSlugs({calendarSlug});
         }, Qt::QueuedConnection);
     }));
 }
@@ -978,6 +1032,19 @@ void Backend::clearSearch() {
 }
 
 void Backend::syncNow() {
+    if (!m_bridge)
+        return;
+    if (m_syncing) {
+        m_pendingFullSync = true;
+        return;
+    }
+    m_autoSyncDebounce.stop();
+    m_pendingSyncSlugs.clear();
+    m_pendingFullSync = false;
+    startSync({});
+}
+
+void Backend::startSync(const QStringList &slugs) {
     if (!m_bridge || m_syncing)
         return;
     m_syncing = true;
@@ -986,9 +1053,16 @@ void Backend::syncNow() {
 
     const QPointer<Backend> self(this);
     const auto bridge = m_bridge;
-    m_syncPool.start(new FnTask([self, bridge] {
+    const QByteArray slugsBytes = slugs.isEmpty()
+        ? QByteArray()
+        : QJsonDocument(QJsonArray::fromStringList(slugs)).toJson(QJsonDocument::Compact);
+
+    m_syncPool.start(new FnTask([self, bridge, slugsBytes] {
         QString err;
-        const QJsonObject env = parseBridgeJson(rencal_bridge_sync(bridge.get()), &err);
+        char *raw = slugsBytes.isEmpty()
+            ? rencal_bridge_sync(bridge.get())
+            : rencal_bridge_sync_calendars(bridge.get(), slugsBytes.constData());
+        const QJsonObject env = parseBridgeJson(raw, &err);
         if (!self)
             return;
         QMetaObject::invokeMethod(self, [self, env, err] {
@@ -1013,6 +1087,7 @@ void Backend::syncNow() {
                     self->loadEventsForCurrentRange();
             }
             emit self->syncingChanged();
+            self->flushPendingSync();
         }, Qt::QueuedConnection);
     }));
 }

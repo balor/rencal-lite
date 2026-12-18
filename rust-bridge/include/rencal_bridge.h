@@ -47,6 +47,7 @@ char *rencal_bridge_delete_event(
     const char *event_id);
 
 char *rencal_bridge_sync(RencalBridge *bridge);
+char *rencal_bridge_sync_calendars(RencalBridge *bridge, const char *slugs_json);
 char *rencal_bridge_save_groups(RencalBridge *bridge, const char *groups_json);
 char *rencal_bridge_set_time_format(RencalBridge *bridge, const char *time_format);
 char *rencal_bridge_set_first_day_of_week(RencalBridge *bridge, const char *day);

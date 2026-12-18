@@ -4,6 +4,7 @@
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
@@ -164,6 +165,10 @@ private:
     void updateFileWatcher();
     QStringList visibleSlugs() const;
     bool hasRemoteCalendars() const;
+    bool isRemoteCalendar(const QString &slug) const;
+    void scheduleAutoSyncForSlugs(const QStringList &slugs);
+    void startSync(const QStringList &slugs);
+    void flushPendingSync();
     bool weekStartsMonday() const { return m_firstDayOfWeek != QStringLiteral("sunday"); }
     void setError(const QString &msg);
     void persistEventChange(const EventItem &ev);
@@ -173,6 +178,9 @@ private:
     QThreadPool m_syncPool;
     QFileSystemWatcher m_watcher;
     QTimer m_watchDebounce;
+    QTimer m_autoSyncDebounce;
+    QSet<QString> m_pendingSyncSlugs;
+    bool m_pendingFullSync = false;
 
     QDate m_activeDate = QDate::currentDate();
     QDate m_visibleMonthDate = QDate::currentDate();

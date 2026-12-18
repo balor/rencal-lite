@@ -850,6 +850,121 @@ private slots:
         QVERIFY(!backend.syncing());
         backend.waitForIdle();
     }
+
+    void backendAutoSyncsRemoteCalendarAfterCreateEditAndDelete() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        const QString provDir = dir.filePath("providers");
+        const QString stateFile = dir.filePath("remote_state.json");
+        const QString logFile = dir.filePath("rpc_log.txt");
+        QVERIFY(QDir().mkpath(calData + "/work/.caldir"));
+        QVERIFY(QDir().mkpath(provDir));
+
+        // Stateful fake provider tracking remote events and logging every RPC command.
+        const QString provPath = provDir + "/caldir-provider-fake";
+        const QString script = QString(R"(#!/usr/bin/env python3
+import json, os, sys
+state_path = %1
+log_path = %2
+req = json.loads(sys.stdin.readline())
+cmd = req["command"]
+with open(log_path, "a") as lf:
+    lf.write(cmd + "\n")
+events = {}
+if os.path.exists(state_path):
+    with open(state_path) as sf:
+        events = json.load(sf)
+
+def extract_uid(ics):
+    for line in ics.splitlines():
+        if line.startswith("UID:"):
+            return line[4:].strip()
+    return "unknown"
+
+if cmd == "list_events":
+    print(json.dumps({"status": "success", "data": list(events.values())}))
+elif cmd in ("create_event", "update_event"):
+    ics = req["params"]["event"]
+    events[extract_uid(ics)] = ics
+    with open(state_path, "w") as sf:
+        json.dump(events, sf)
+    print(json.dumps({"status": "success", "data": ics}))
+elif cmd == "delete_event":
+    ics = req["params"]["event"]
+    events.pop(extract_uid(ics), None)
+    with open(state_path, "w") as sf:
+        json.dump(events, sf)
+    print(json.dumps({"status": "success", "data": None}))
+else:
+    print(json.dumps({"status": "error", "error": "unknown: " + cmd}))
+)").arg(QString("\"%1\"").arg(stateFile), QString("\"%1\"").arg(logFile));
+        QVERIFY(write(provPath, script.toUtf8()));
+        QFile::setPermissions(provPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        QVERIFY(write(
+            calData + "/work/.caldir/config.toml",
+            "name = \"Work\"\n[remote]\nprovider = \"fake\"\nfake_id = \"work\"\n"));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        auto readLog = [&]() {
+            QFile f(logFile);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+        };
+
+        Backend backend(caldirCfg, rencalCfg, provDir);
+        QSignalSpy syncSpy(&backend, &Backend::syncingChanged);
+        // Wait for startup auto-sync to complete.
+        QTRY_VERIFY(syncSpy.count() >= 2);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+
+        const QString todayIso = QDate::currentDate().toString(Qt::ISODate);
+
+        // 1. Create event -> auto-sync pushes create_event to remote.
+        backend.createEvent(QVariantMap{
+            {"calendarSlug", "work"},
+            {"summary", "Remote Standup"},
+            {"isAllDay", false},
+            {"startDate", todayIso},
+            {"endDate", todayIso},
+            {"startMinutes", 10 * 60},
+            {"endMinutes", 11 * 60},
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(readLog().contains("create_event"), 5000);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+
+        backend.search("Remote Standup");
+        auto *searchModel = qobject_cast<QAbstractItemModel *>(backend.searchModel());
+        QVERIFY(searchModel);
+        QTRY_COMPARE(searchModel->rowCount(), 1);
+        const QString evKey = searchModel->data(searchModel->index(0, 0), SearchModel::EventKeyRole).toString();
+        backend.selectEvent(evKey);
+        const QString evId = backend.selectedEvent().value("id").toString();
+
+        // 2. Edit event -> auto-sync pushes update_event to remote.
+        backend.updateEvent(QVariantMap{
+            {"id", evId},
+            {"calendarSlug", "work"},
+            {"summary", "Remote Standup Edited"},
+            {"isAllDay", false},
+            {"startDate", todayIso},
+            {"endDate", todayIso},
+            {"startMinutes", 11 * 60},
+            {"endMinutes", 12 * 60},
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(readLog().contains("update_event"), 5000);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+
+        // 3. Delete event -> auto-sync pushes delete_event to remote.
+        backend.deleteEvent("work", evId);
+        QTRY_VERIFY_WITH_TIMEOUT(readLog().contains("delete_event"), 5000);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+    }
 };
 
 QTEST_MAIN(renCalTests)
