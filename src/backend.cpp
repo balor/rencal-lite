@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QMetaObject>
+#include <QPointer>
 #include <QRunnable>
 #include <QSet>
 #include <QUrl>
@@ -73,8 +74,10 @@ Backend::Backend(
     const QString &extraProviderDir,
     QObject *parent)
     : QObject(parent) {
-    // One worker thread serializes bridge access while keeping the GUI thread completely unblocked.
+    // One worker thread serializes local bridge reads/writes while keeping the GUI unblocked.
+    // Remote network sync runs on its own dedicated pool so it never blocks search, edits, or navigation.
     m_pool.setMaxThreadCount(1);
+    m_syncPool.setMaxThreadCount(1);
 
     const QByteArray caldirUtf8 = caldirConfigPath.toUtf8();
     const QByteArray rencalUtf8 = rencalConfigPath.toUtf8();
@@ -85,10 +88,12 @@ Backend::Backend(
     QElapsedTimer tInit;
     if (profile) tInit.start();
 
-    m_bridge = rencal_bridge_init(
-        caldirConfigPath.isEmpty() ? nullptr : caldirUtf8.constData(),
-        rencalConfigPath.isEmpty() ? nullptr : rencalUtf8.constData(),
-        providerDir.isEmpty() ? nullptr : provUtf8.constData());
+    if (auto *rawBridge = rencal_bridge_init(
+            caldirConfigPath.isEmpty() ? nullptr : caldirUtf8.constData(),
+            rencalConfigPath.isEmpty() ? nullptr : rencalUtf8.constData(),
+            providerDir.isEmpty() ? nullptr : provUtf8.constData())) {
+        m_bridge = std::shared_ptr<RencalBridge>(rawBridge, &rencal_bridge_destroy);
+    }
 
     if (profile) qInfo().noquote() << QStringLiteral("[profile] bridge_init: %1 ms").arg(tInit.elapsed());
 
@@ -98,7 +103,7 @@ Backend::Backend(
         if (!m_bridge)
             return;
         m_pool.start(new FnTask([this] {
-            rencal_bridge_invalidate_cache(m_bridge, nullptr);
+            rencal_bridge_invalidate_cache(m_bridge.get(), nullptr);
             QMetaObject::invokeMethod(this, &Backend::loadSnapshotAndEvents, Qt::QueuedConnection);
         }));
     });
@@ -123,10 +128,9 @@ Backend::Backend(
 
 Backend::~Backend() {
     m_pool.waitForDone();
-    if (m_bridge) {
-        rencal_bridge_destroy(m_bridge);
-        m_bridge = nullptr;
-    }
+    // m_bridge is shared_ptr-managed so an in-flight network sync in m_syncPool
+    // never blocks app shutdown and never hits use-after-free.
+    m_bridge.reset();
 }
 
 void Backend::waitForIdle() {
@@ -259,6 +263,14 @@ QStringList Backend::visibleSlugs() const {
     return all;
 }
 
+bool Backend::hasRemoteCalendars() const {
+    for (const CalendarInfo &c : m_calendars) {
+        if (!c.provider.isEmpty())
+            return true;
+    }
+    return false;
+}
+
 void Backend::setError(const QString &msg) {
     if (m_errorMessage != msg) {
         m_errorMessage = msg;
@@ -270,7 +282,7 @@ void Backend::reload() {
     if (!m_bridge)
         return;
     m_pool.start(new FnTask([this] {
-        rencal_bridge_invalidate_cache(m_bridge, nullptr);
+        rencal_bridge_invalidate_cache(m_bridge.get(), nullptr);
         QMetaObject::invokeMethod(this, &Backend::loadSnapshotAndEvents, Qt::QueuedConnection);
     }));
 }
@@ -287,7 +299,7 @@ void Backend::loadSnapshotAndEvents() {
         QElapsedTimer t;
         if (profile) t.start();
         QString err;
-        const QJsonObject env = parseBridgeJson(rencal_bridge_get_snapshot(m_bridge), &err);
+        const QJsonObject env = parseBridgeJson(rencal_bridge_get_snapshot(m_bridge.get()), &err);
         if (profile) qInfo().noquote() << QStringLiteral("[profile] get_snapshot: %1 ms").arg(t.elapsed());
         QMetaObject::invokeMethod(this, [this, env, err] {
             if (!err.isEmpty()) {
@@ -306,6 +318,7 @@ void Backend::loadSnapshotAndEvents() {
             m_defaultCalendar = data.value("default_calendar").toString();
             m_firstDayOfWeek = data.value("first_day_of_week").toString(QStringLiteral("monday"));
             m_defaultView = data.value("default_view").toString(QStringLiteral("week"));
+            m_autoSyncEnabled = data.value("auto_sync_enabled").toBool(true);
             m_viewerTzid = data.value("viewer_tzid").toString();
 
             if (!m_initialViewApplied) {
@@ -417,7 +430,7 @@ void Backend::loadVisibleEventsFast() {
         QString err;
         const QJsonObject env = parseBridgeJson(
             rencal_bridge_list_events_fast(
-                m_bridge,
+                m_bridge.get(),
                 slugsBytes.constData(),
                 startBytes.constData(),
                 endBytes.constData()),
@@ -491,7 +504,7 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
         QString err;
         const QJsonObject env = parseBridgeJson(
             rencal_bridge_list_events(
-                m_bridge,
+                m_bridge.get(),
                 slugsBytes.constData(),
                 startBytes.constData(),
                 endBytes.constData()),
@@ -536,6 +549,15 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
             emit eventsLoaded();
             if (!m_selectedEventKey.isEmpty())
                 emit selectedEventChanged();
+
+            if (!m_initialSyncTriggered) {
+                m_initialSyncTriggered = true;
+                if (m_autoSyncEnabled
+                    && hasRemoteCalendars()
+                    && !qEnvironmentVariableIsSet("RENCAL_NO_AUTO_SYNC")) {
+                    syncNow();
+                }
+            }
         }, Qt::QueuedConnection);
     }));
 }
@@ -729,7 +751,7 @@ void Backend::createEvent(const QVariantMap &input) {
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     m_pool.start(new FnTask([this, payload] {
         QString err;
-        parseBridgeJson(rencal_bridge_create_event(m_bridge, payload.constData()), &err);
+        parseBridgeJson(rencal_bridge_create_event(m_bridge.get(), payload.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -763,7 +785,7 @@ void Backend::updateEvent(const QVariantMap &input) {
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     m_pool.start(new FnTask([this, payload] {
         QString err;
-        parseBridgeJson(rencal_bridge_update_event(m_bridge, payload.constData()), &err);
+        parseBridgeJson(rencal_bridge_update_event(m_bridge.get(), payload.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -795,7 +817,7 @@ void Backend::persistEventChange(const EventItem &ev) {
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     m_pool.start(new FnTask([this, payload] {
         QString err;
-        parseBridgeJson(rencal_bridge_update_event(m_bridge, payload.constData()), &err);
+        parseBridgeJson(rencal_bridge_update_event(m_bridge.get(), payload.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -910,7 +932,7 @@ void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
     const QByteArray idBytes = eventId.toUtf8();
     m_pool.start(new FnTask([this, slugBytes, idBytes] {
         QString err;
-        parseBridgeJson(rencal_bridge_delete_event(m_bridge, slugBytes.constData(), idBytes.constData()), &err);
+        parseBridgeJson(rencal_bridge_delete_event(m_bridge.get(), slugBytes.constData(), idBytes.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -937,7 +959,7 @@ void Backend::search(const QString &query) {
     m_pool.start(new FnTask([this, slugsBytes, qBytes, calNames] {
         QString err;
         const QJsonObject env = parseBridgeJson(
-            rencal_bridge_search_events(m_bridge, slugsBytes.constData(), qBytes.constData()), &err);
+            rencal_bridge_search_events(m_bridge.get(), slugsBytes.constData(), qBytes.constData()), &err);
         QVector<EventItem> results;
         if (err.isEmpty()) {
             const QJsonArray arr = env.value("data").toArray();
@@ -962,27 +984,33 @@ void Backend::syncNow() {
     m_syncStatusText = tr("Syncing...");
     emit syncingChanged();
 
-    m_pool.start(new FnTask([this] {
+    const QPointer<Backend> self(this);
+    const auto bridge = m_bridge;
+    m_syncPool.start(new FnTask([self, bridge] {
         QString err;
-        const QJsonObject env = parseBridgeJson(rencal_bridge_sync(m_bridge), &err);
-        QMetaObject::invokeMethod(this, [this, env, err] {
-            m_syncing = false;
+        const QJsonObject env = parseBridgeJson(rencal_bridge_sync(bridge.get()), &err);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(self, [self, env, err] {
+            if (!self)
+                return;
+            self->m_syncing = false;
             if (!err.isEmpty()) {
-                m_syncStatusText = tr("Sync failed");
-                setError(err);
+                self->m_syncStatusText = tr("Sync failed");
+                self->setError(err);
             } else {
                 const QJsonObject data = env.value("data").toObject();
                 const QJsonArray failures = data.value("failures").toArray();
                 if (failures.isEmpty()) {
-                    m_syncStatusText = tr("Up-to-date");
-                    setError({});
+                    self->m_syncStatusText = tr("Up-to-date");
+                    self->setError({});
                 } else {
-                    m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
-                    setError(failures.first().toObject().value("message").toString());
+                    self->m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
+                    self->setError(failures.first().toObject().value("message").toString());
                 }
-                loadEventsForCurrentRange();
+                self->loadEventsForCurrentRange();
             }
-            emit syncingChanged();
+            emit self->syncingChanged();
         }, Qt::QueuedConnection);
     }));
 }
@@ -1027,7 +1055,7 @@ void Backend::toggleCalendarVisible(const QString &slug, bool enabled) {
 
     m_pool.start(new FnTask([this, payload] {
         QString err;
-        parseBridgeJson(rencal_bridge_save_groups(m_bridge, payload.constData()), &err);
+        parseBridgeJson(rencal_bridge_save_groups(m_bridge.get(), payload.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
             loadEventsForCurrentRange();
@@ -1053,7 +1081,7 @@ void Backend::createGroup(const QString &name) {
     emit calendarsChanged();
     m_pool.start(new FnTask([this, payload] {
         QString err;
-        parseBridgeJson(rencal_bridge_save_groups(m_bridge, payload.constData()), &err);
+        parseBridgeJson(rencal_bridge_save_groups(m_bridge.get(), payload.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
             loadEventsForCurrentRange();
@@ -1069,7 +1097,7 @@ void Backend::createLocalCalendar(const QString &name, const QString &color) {
     m_pool.start(new FnTask([this, nameBytes, colorBytes] {
         QString err;
         parseBridgeJson(
-            rencal_bridge_create_local_calendar(m_bridge, nameBytes.constData(), colorBytes.constData()),
+            rencal_bridge_create_local_calendar(m_bridge.get(), nameBytes.constData(), colorBytes.constData()),
             &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) {
@@ -1089,7 +1117,7 @@ void Backend::setTimeFormat(const QString &fmt) {
     const QByteArray bytes = fmt.toUtf8();
     m_pool.start(new FnTask([this, bytes] {
         QString err;
-        parseBridgeJson(rencal_bridge_set_time_format(m_bridge, bytes.constData()), &err);
+        parseBridgeJson(rencal_bridge_set_time_format(m_bridge.get(), bytes.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
             loadEventsForCurrentRange();
@@ -1106,7 +1134,7 @@ void Backend::setFirstDayOfWeek(const QString &day) {
     const QByteArray bytes = day.toUtf8();
     m_pool.start(new FnTask([this, bytes] {
         QString err;
-        parseBridgeJson(rencal_bridge_set_first_day_of_week(m_bridge, bytes.constData()), &err);
+        parseBridgeJson(rencal_bridge_set_first_day_of_week(m_bridge.get(), bytes.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
         }, Qt::QueuedConnection);
@@ -1129,7 +1157,7 @@ void Backend::setDefaultView(const QString &view) {
     const QByteArray bytes = view.toUtf8();
     m_pool.start(new FnTask([this, bytes] {
         QString err;
-        parseBridgeJson(rencal_bridge_set_default_view(m_bridge, bytes.constData()), &err);
+        parseBridgeJson(rencal_bridge_set_default_view(m_bridge.get(), bytes.constData()), &err);
         QMetaObject::invokeMethod(this, [this, err] {
             if (!err.isEmpty()) setError(err);
         }, Qt::QueuedConnection);

@@ -137,6 +137,7 @@ ApplicationWindow {
                         }
 
                         RenButton {
+                            id: syncBtn
                             objectName: "syncButton"
                             iconName: "cloud"
                             iconSize: 16
@@ -151,6 +152,7 @@ ApplicationWindow {
                             SequentialAnimation on opacity {
                                 running: backend.syncing
                                 loops: Animation.Infinite
+                                onRunningChanged: if (!running) syncBtn.opacity = 1.0
                                 NumberAnimation { from: 1.0; to: 0.35; duration: 500 }
                                 NumberAnimation { from: 0.35; to: 1.0; duration: 500 }
                             }

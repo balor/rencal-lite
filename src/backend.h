@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <memory>
 
 #include "cal_models.h"
 #include "cal_types.h"
@@ -162,12 +163,14 @@ private:
     void rebuildViews();
     void updateFileWatcher();
     QStringList visibleSlugs() const;
+    bool hasRemoteCalendars() const;
     bool weekStartsMonday() const { return m_firstDayOfWeek != QStringLiteral("sunday"); }
     void setError(const QString &msg);
     void persistEventChange(const EventItem &ev);
 
-    RencalBridge *m_bridge = nullptr;
+    std::shared_ptr<RencalBridge> m_bridge;
     QThreadPool m_pool;
+    QThreadPool m_syncPool;
     QFileSystemWatcher m_watcher;
     QTimer m_watchDebounce;
 
@@ -182,6 +185,8 @@ private:
 
     bool m_loading = false;
     bool m_initialLoading = true;
+    bool m_autoSyncEnabled = true;
+    bool m_initialSyncTriggered = false;
     bool m_syncing = false;
     QString m_syncStatusText = QStringLiteral("Up-to-date");
     QString m_errorMessage;

@@ -88,6 +88,7 @@ struct SnapshotDto {
     default_calendar: Option<String>,
     first_day_of_week: String,
     default_view: String,
+    auto_sync_enabled: bool,
     show_week_numbers: bool,
     groups: BTreeMap<String, Vec<String>>,
     viewer_tzid: String,
@@ -689,6 +690,10 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         Some("day") => "day".to_string(),
         _ => "week".to_string(),
     };
+    let auto_sync_enabled = rtable
+        .get("auto_sync_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let show_week_numbers = rtable
         .get("show_week_numbers")
         .and_then(|v| v.as_bool())
@@ -703,6 +708,7 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         default_calendar,
         first_day_of_week,
         default_view,
+        auto_sync_enabled,
         show_week_numbers,
         groups,
         viewer_tzid,

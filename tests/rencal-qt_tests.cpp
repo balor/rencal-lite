@@ -831,6 +831,25 @@ private slots:
         QVERIFY(searchModel);
         QTRY_COMPARE(searchModel->rowCount(), 1);
     }
+
+    void backendAutoSyncsOnStartupWhenRemoteCalendarExists() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData + "/remote-test/.caldir"));
+        QVERIFY(write(
+            calData + "/remote-test/.caldir/config.toml",
+            "name = \"Remote Test\"\n[remote]\nprovider = \"nonexistent-test-provider\"\n"));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg);
+        QSignalSpy syncSpy(&backend, &Backend::syncingChanged);
+        // Startup auto-sync should kick off automatically for remote calendars and settle cleanly.
+        QTRY_VERIFY(syncSpy.count() >= 2);
+        QVERIFY(!backend.syncing());
+        backend.waitForIdle();
+    }
 };
 
 QTEST_MAIN(renCalTests)
