@@ -45,6 +45,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString activeGroup READ activeGroup WRITE setActiveGroup NOTIFY calendarsChanged)
     Q_PROPERTY(QVariantList writableCalendars READ writableCalendars NOTIFY calendarsChanged)
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY calendarsChanged)
+    Q_PROPERTY(QStringList knownContacts READ knownContacts NOTIFY eventsLoaded)
 
     Q_PROPERTY(QObject *agendaModel READ agendaModel CONSTANT)
     Q_PROPERTY(QObject *monthModel READ monthModel CONSTANT)
@@ -90,6 +91,7 @@ public:
     QString activeGroup() const { return m_activeGroup; }
     QVariantList writableCalendars() const;
     QVariantList accounts() const;
+    QStringList knownContacts() const;
 
     QObject *agendaModel() { return &m_agendaModel; }
     QObject *monthModel() { return &m_monthModel; }
@@ -123,6 +125,16 @@ public:
         bool preserveTime);
     Q_INVOKABLE void resizeEvent(const QString &eventKey, int newStartMinutes, int newEndMinutes);
     Q_INVOKABLE void deleteEvent(const QString &calendarSlug, const QString &eventId);
+    Q_INVOKABLE void deleteEventScoped(
+        const QString &calendarSlug,
+        const QString &eventId,
+        const QString &uid,
+        const QString &scope);
+    Q_INVOKABLE void respondToInvite(
+        const QString &calendarSlug,
+        const QString &eventId,
+        const QString &status);
+    Q_INVOKABLE void copyToClipboard(const QString &text);
 
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void clearSearch();

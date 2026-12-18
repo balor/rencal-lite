@@ -45,6 +45,17 @@ char *rencal_bridge_delete_event(
     RencalBridge *bridge,
     const char *calendar_slug,
     const char *event_id);
+char *rencal_bridge_delete_event_scoped(
+    RencalBridge *bridge,
+    const char *calendar_slug,
+    const char *event_id,
+    const char *uid,
+    const char *scope);
+char *rencal_bridge_rsvp(
+    RencalBridge *bridge,
+    const char *calendar_slug,
+    const char *event_id,
+    const char *status);
 
 char *rencal_bridge_sync(RencalBridge *bridge);
 char *rencal_bridge_sync_calendars(RencalBridge *bridge, const char *slugs_json);

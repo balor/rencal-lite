@@ -2,8 +2,9 @@ mod cache;
 
 use cache::PersistentEventCache;
 use caldir_core::{
-    Caldir, Calendar, CalendarConfig, Connection, DateRange, Event, EventChange, EventInstanceId,
-    EventTime, ParticipationStatus, ProviderRegistry, Remote, Status, TimeFormat, expand_in_range,
+    Attendee, Caldir, Calendar, CalendarConfig, Connection, DateRange, Event, EventChange,
+    EventInstanceId, EventTime, ParticipationStatus, ProviderRegistry, Recurrence, Reminder,
+    Remote, Status, TimeFormat, expand_in_range,
 };
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use futures_util::{StreamExt, stream};
@@ -125,6 +126,8 @@ struct EventDto {
     color: String,
     read_only: bool,
     is_recurring: bool,
+    rrule: String,
+    tzid: String,
     rsvp: String,
     organizer_name: String,
     organizer_email: String,
@@ -146,6 +149,11 @@ struct CreateOrUpdateEventInput {
     end_date: String,
     start_minutes: i32,
     end_minutes: i32,
+    rrule: Option<String>,
+    attendees: Option<Vec<String>>,
+    reminders: Option<Vec<i64>>,
+    tzid: Option<String>,
+    recurrence_scope: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -293,6 +301,7 @@ fn to_event_dto(
     cal_email: Option<&str>,
     read_only: bool,
     is_recurring: bool,
+    master_rrule: Option<&str>,
     use_24h: bool,
 ) -> EventDto {
     let id = e.event_instance_id().to_string();
@@ -360,6 +369,19 @@ fn to_event_dto(
         .map(|o| (o.name.clone().unwrap_or_default(), o.email.clone()))
         .unwrap_or_default();
 
+    let rrule = e
+        .recurrence
+        .as_ref()
+        .map(|r| r.rrule.clone())
+        .or_else(|| master_rrule.map(str::to_owned))
+        .unwrap_or_default();
+
+    let tzid = match &e.start {
+        EventTime::DateTimeZoned { tzid, .. } => tzid.clone(),
+        EventTime::DateTimeUtc(_) => "UTC".to_string(),
+        _ => String::new(),
+    };
+
     EventDto {
         key: format!("{slug}:{id}"),
         id,
@@ -390,6 +412,8 @@ fn to_event_dto(
         color: cal_color.to_string(),
         read_only,
         is_recurring,
+        rrule,
+        tzid,
         rsvp,
         organizer_name,
         organizer_email,
@@ -413,7 +437,13 @@ fn build_event_times(input: &CreateOrUpdateEventInput) -> Result<(EventTime, Eve
         return Ok((EventTime::Date(start_d), EventTime::Date(exclusive_end)));
     }
 
-    let tzid = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string());
+    let tzid = input
+        .tzid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string()));
     let start_h = (input.start_minutes.clamp(0, 1439) / 60) as u32;
     let start_m = (input.start_minutes.clamp(0, 1439) % 60) as u32;
     let end_h = (input.end_minutes.clamp(0, 1439) / 60) as u32;
@@ -538,10 +568,13 @@ impl RencalBridge {
                     .cloned()
                     .unwrap_or_else(|| (fallback_color(slug), false, None));
 
-                let recurring_uids: HashMap<&str, bool> = parsed
+                let recurring_rrules: HashMap<&str, &str> = parsed
                     .iter()
-                    .filter(|e| e.recurrence.is_some())
-                    .map(|e| (e.uid.as_str(), true))
+                    .filter_map(|e| {
+                        e.recurrence
+                            .as_ref()
+                            .map(|r| (e.uid.as_str(), r.rrule.as_str()))
+                    })
                     .collect();
 
                 let mut cal_out = Vec::new();
@@ -549,9 +582,10 @@ impl RencalBridge {
                     if ev.status == Status::Cancelled {
                         continue;
                     }
+                    let master_rrule = recurring_rrules.get(ev.uid.as_str()).copied();
                     let is_rec = ev.recurrence.is_some()
                         || ev.recurrence_id.is_some()
-                        || recurring_uids.contains_key(ev.uid.as_str());
+                        || master_rrule.is_some();
                     cal_out.push(to_event_dto(
                         &ev,
                         slug,
@@ -559,6 +593,7 @@ impl RencalBridge {
                         cal_email.as_deref(),
                         read_only,
                         is_rec,
+                        master_rrule,
                         use_24h,
                     ));
                 }
@@ -871,6 +906,7 @@ pub extern "C" fn rencal_bridge_search_events(
                         cal_email.as_deref(),
                         read_only,
                         is_rec,
+                        ev.recurrence.as_ref().map(|r| r.rrule.as_str()),
                         use_24h,
                     ));
                 }
@@ -882,6 +918,62 @@ pub extern "C" fn rencal_bridge_search_events(
     out.sort_by_key(|e| (e.start_ms - now_ms).unsigned_abs());
     out.truncate(100);
     ok_json(out)
+}
+
+fn apply_attendees(existing: &[Attendee], emails: &[String]) -> Vec<Attendee> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in emails {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        if let Some(prev) = existing.iter().find(|a| a.email.to_lowercase() == lower) {
+            out.push(prev.clone());
+        } else {
+            out.push(Attendee::new(trimmed));
+        }
+    }
+    out
+}
+
+fn apply_reminders(mins: &[i64]) -> Vec<Reminder> {
+    let mut out: Vec<Reminder> = mins
+        .iter()
+        .copied()
+        .filter(|&m| m >= 0)
+        .map(Reminder::from_minutes)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn apply_optional_fields(event: &mut Event, input: &CreateOrUpdateEventInput) {
+    event.summary = Some(input.summary.clone());
+    event.description = input.description.clone().filter(|s| !s.is_empty());
+    event.location = input.location.clone().filter(|s| !s.is_empty());
+    event.url = input.url.clone().filter(|s| !s.is_empty());
+    if let Some(ref emails) = input.attendees {
+        event.attendees = apply_attendees(&event.attendees, emails);
+    }
+    if let Some(ref mins) = input.reminders {
+        event.reminders = apply_reminders(mins);
+    }
+    if let Some(ref rrule_raw) = input.rrule {
+        let trimmed = rrule_raw.trim();
+        if trimmed.is_empty() {
+            event.recurrence = None;
+        } else if let Some(existing) = event.recurrence.as_mut() {
+            existing.rrule = trimmed.to_string();
+        } else {
+            event.recurrence = Some(Recurrence::new(trimmed));
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -911,11 +1003,9 @@ pub extern "C" fn rencal_bridge_create_event(
         Err(e) => return err_json(format!("{e}")),
     };
 
-    let mut event = Event::new(input.summary, start);
+    let mut event = Event::new(input.summary.clone(), start);
     event.end = Some(end);
-    event.description = input.description.filter(|s| !s.is_empty());
-    event.location = input.location.filter(|s| !s.is_empty());
-    event.url = input.url.filter(|s| !s.is_empty());
+    apply_optional_fields(&mut event, &input);
 
     let created = match calendar.create_event(event) {
         Ok(c) => c,
@@ -929,13 +1019,16 @@ pub extern "C" fn rencal_bridge_create_event(
         .map(str::to_owned)
         .unwrap_or_else(|| fallback_color(&input.calendar_slug));
     let cal_email = calendar.remote_email().map(str::to_owned);
+    let is_rec = created.event().recurrence.is_some();
+    let master_rrule = created.event().recurrence.as_ref().map(|r| r.rrule.as_str());
     let dto = to_event_dto(
         created.event(),
         &input.calendar_slug,
         &color,
         cal_email.as_deref(),
         false,
-        false,
+        is_rec,
+        master_rrule,
         use_24h,
     );
     ok_json(dto)
@@ -972,20 +1065,117 @@ pub extern "C" fn rencal_bridge_update_event(
     };
 
     let id = EventInstanceId::from(event_id.as_str());
+    let scope = input.recurrence_scope.as_deref().unwrap_or("this");
     let moving = input
         .new_calendar_slug
         .as_ref()
         .is_some_and(|s| s != &input.calendar_slug);
+
+    // Scope "following": split recurring series at the edited instance start, then apply edits to the new master.
+    if scope == "following" {
+        if moving {
+            return err_json("Cannot move a split recurring series to another calendar");
+        }
+        let uid = id.uid().clone();
+        let new_rec = input
+            .rrule
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Recurrence::new)
+            .or_else(|| {
+                calendar
+                    .master_event_for(uid.as_str())
+                    .ok()
+                    .flatten()
+                    .and_then(|m| m.recurrence)
+            });
+
+        let split_start = id
+            .recurrence_id()
+            .map(|r| r.as_event_time().clone())
+            .unwrap_or_else(|| start.clone());
+        let split_master = match calendar.split_recurring_series_at(&uid, split_start, end.clone(), new_rec) {
+            Ok(m) => m,
+            Err(e) => return err_json(format!("{e}")),
+        };
+        let new_id = split_master.event_instance_id();
+        if let Ok(Some(mut ce)) = calendar.event_by_instance_id(&new_id) {
+            let mut updated = ce.event().clone();
+            apply_optional_fields(&mut updated, &input);
+            updated.start = start;
+            updated.end = Some(end);
+            updated.last_modified = Some(Utc::now());
+            updated.sequence += 1;
+            if let Err(e) = ce.update(updated) {
+                return err_json(format!("{e}"));
+            }
+        }
+        bridge.cache.mark_stale(Some(&input.calendar_slug));
+        return ok_json(true);
+    }
+
+    // Scope "all": update the recurring master directly (keeping its original start date unless non-instance).
+    if scope == "all" {
+        let uid_str = id.uid().as_str();
+        let events = match calendar.events() {
+            Ok(evs) => evs,
+            Err(e) => return err_json(format!("{e}")),
+        };
+        if let Some(mut master_ce) = events
+            .into_iter()
+            .find(|ce| ce.event().uid.as_str() == uid_str && ce.event().recurrence.is_some())
+        {
+            let mut updated = master_ce.event().clone();
+            apply_optional_fields(&mut updated, &input);
+            if id.recurrence_id().is_none() {
+                updated.start = start;
+                updated.end = Some(end);
+            } else {
+                // Keep master's start date, update wall-clock time-of-day & duration when timed.
+                if let (
+                    EventTime::DateTimeZoned { datetime: ms, .. },
+                    EventTime::DateTimeZoned { datetime: ns, tzid: ntz },
+                    EventTime::DateTimeZoned { datetime: ne, .. },
+                ) = (&updated.start, &start, &end)
+                {
+                    let dur = *ne - *ns;
+                    let new_ms = NaiveDateTime::new(ms.date(), ns.time());
+                    updated.start = EventTime::DateTimeZoned {
+                        datetime: new_ms,
+                        tzid: ntz.clone(),
+                    };
+                    updated.end = Some(EventTime::DateTimeZoned {
+                        datetime: new_ms + dur,
+                        tzid: ntz.clone(),
+                    });
+                }
+            }
+            updated.last_modified = Some(Utc::now());
+            updated.sequence += 1;
+            if let Err(e) = master_ce.update(updated) {
+                return err_json(format!("{e}"));
+            }
+            bridge.cache.mark_stale(Some(&input.calendar_slug));
+            return ok_json(true);
+        }
+    }
 
     if id.recurrence_id().is_some() {
         if moving {
             return err_json("Cannot move a single recurring instance to another calendar");
         }
         let res = calendar.update_recurring_instance(&id, |event| {
-            event.summary = Some(input.summary);
-            event.description = input.description.filter(|s| !s.is_empty());
-            event.location = input.location.filter(|s| !s.is_empty());
-            event.url = input.url.filter(|s| !s.is_empty());
+            event.summary = Some(input.summary.clone());
+            event.description = input.description.clone().filter(|s| !s.is_empty());
+            event.location = input.location.clone().filter(|s| !s.is_empty());
+            event.url = input.url.clone().filter(|s| !s.is_empty());
+            if let Some(ref emails) = input.attendees {
+                event.attendees = apply_attendees(&event.attendees, emails);
+            }
+            if let Some(ref mins) = input.reminders {
+                event.reminders = apply_reminders(mins);
+            }
             event.start = start;
             event.end = Some(end);
         });
@@ -1003,10 +1193,7 @@ pub extern "C" fn rencal_bridge_update_event(
     };
 
     let mut updated = existing.event().clone();
-    updated.summary = Some(input.summary);
-    updated.description = input.description.filter(|s| !s.is_empty());
-    updated.location = input.location.filter(|s| !s.is_empty());
-    updated.url = input.url.filter(|s| !s.is_empty());
+    apply_optional_fields(&mut updated, &input);
     updated.start = start;
     updated.end = Some(end);
     updated.last_modified = Some(Utc::now());
@@ -1037,6 +1224,93 @@ pub extern "C" fn rencal_bridge_update_event(
     ok_json(true)
 }
 
+fn delete_event_scoped_impl(
+    bridge: &RencalBridge,
+    slug: &str,
+    id_str: &str,
+    uid_override: Option<&str>,
+    scope: &str,
+) -> Result<(), String> {
+    let calendar = bridge
+        .caldir
+        .read()
+        .calendar(slug)
+        .map_err(|e| format!("{e}"))?;
+    let instance_id = EventInstanceId::from(id_str);
+    let uid_str = uid_override
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| instance_id.uid().as_str());
+
+    match scope {
+        "all" => {
+            let events = calendar.events().map_err(|e| format!("{e}"))?;
+            for ce in events
+                .into_iter()
+                .filter(|ce| ce.event().uid.as_str() == uid_str)
+            {
+                ce.delete().map_err(|e| format!("{e}"))?;
+            }
+        }
+        "following" => {
+            let events = calendar.events().map_err(|e| format!("{e}"))?;
+            let split_time = instance_id.recurrence_id().map(|r| r.as_event_time().clone());
+            let mut master_opt = None;
+            let mut overrides_to_delete = Vec::new();
+            for ce in events {
+                if ce.event().uid.as_str() != uid_str {
+                    continue;
+                }
+                if ce.event().recurrence.is_some() {
+                    master_opt = Some(ce);
+                } else if let Some(ref st) = split_time {
+                    if ce.event().start.to_utc() >= st.to_utc() {
+                        overrides_to_delete.push(ce);
+                    }
+                } else {
+                    overrides_to_delete.push(ce);
+                }
+            }
+            if let Some(mut master_ce) = master_opt {
+                if let Some(ref st) = split_time {
+                    if st.to_utc() <= master_ce.event().start.to_utc() {
+                        master_ce.delete().map_err(|e| format!("{e}"))?;
+                    } else if let Some(rec) = master_ce.event().recurrence.as_ref() {
+                        let truncated = rec.truncate_before(&master_ce.event().start, st);
+                        let mut updated = master_ce.event().clone();
+                        updated.recurrence = Some(truncated);
+                        updated.last_modified = Some(Utc::now());
+                        updated.sequence += 1;
+                        master_ce.update(updated).map_err(|e| format!("{e}"))?;
+                    }
+                } else {
+                    master_ce.delete().map_err(|e| format!("{e}"))?;
+                }
+            }
+            for ce in overrides_to_delete {
+                ce.delete().map_err(|e| format!("{e}"))?;
+            }
+        }
+        _ => {
+            if instance_id.recurrence_id().is_some() {
+                calendar
+                    .delete_recurring_instance(&instance_id)
+                    .map_err(|e| format!("{e}"))?;
+            } else {
+                match calendar
+                    .event_by_instance_id(&instance_id)
+                    .map_err(|e| format!("{e}"))?
+                {
+                    Some(ev) => ev.delete().map_err(|e| format!("{e}"))?,
+                    None => return Err(format!("Event not found: {id_str}")),
+                }
+            }
+        }
+    }
+
+    bridge.cache.mark_stale(Some(slug));
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rencal_bridge_delete_event(
     bridge: *mut RencalBridge,
@@ -1053,19 +1327,86 @@ pub extern "C" fn rencal_bridge_delete_event(
     let Some(id_str) = cstr_opt(event_id) else {
         return err_json("missing event_id");
     };
+    match delete_event_scoped_impl(bridge, &slug, &id_str, None, "this") {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_delete_event_scoped(
+    bridge: *mut RencalBridge,
+    calendar_slug: *const c_char,
+    event_id: *const c_char,
+    uid: *const c_char,
+    scope: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(slug) = cstr_opt(calendar_slug) else {
+        return err_json("missing calendar_slug");
+    };
+    let Some(id_str) = cstr_opt(event_id) else {
+        return err_json("missing event_id");
+    };
+    let uid_opt = cstr_opt(uid);
+    let scope_str = cstr_opt(scope).unwrap_or_else(|| "this".to_string());
+    match delete_event_scoped_impl(bridge, &slug, &id_str, uid_opt.as_deref(), &scope_str) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_rsvp(
+    bridge: *mut RencalBridge,
+    calendar_slug: *const c_char,
+    event_id: *const c_char,
+    status: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(slug) = cstr_opt(calendar_slug) else {
+        return err_json("missing calendar_slug");
+    };
+    let Some(id_str) = cstr_opt(event_id) else {
+        return err_json("missing event_id");
+    };
+    let partstat = match cstr_opt(status).as_deref() {
+        Some("accepted") => ParticipationStatus::Accepted,
+        Some("tentative") => ParticipationStatus::Tentative,
+        Some("declined") => ParticipationStatus::Declined,
+        _ => return err_json("expected accepted, tentative, or declined"),
+    };
 
     let calendar = match bridge.caldir.read().calendar(&slug) {
         Ok(c) => c,
         Err(e) => return err_json(format!("{e}")),
     };
+    let Some(user_email) = calendar.remote_email().map(str::to_owned) else {
+        return err_json("Calendar has no account email");
+    };
+
     let instance_id = EventInstanceId::from(id_str.as_str());
-    let res = if instance_id.recurrence_id().is_some() {
-        calendar
-            .delete_recurring_instance(&instance_id)
-            .map_err(|e| format!("{e}"))
+    let res: Result<(), String> = if instance_id.recurrence_id().is_some() {
+        let mut inner = Ok(());
+        match calendar.update_recurring_instance(&instance_id, |event| {
+            inner = event
+                .set_attendee_status(&user_email, partstat)
+                .map_err(|e| format!("{e}"));
+        }) {
+            Ok(_) => inner,
+            Err(e) => Err(format!("{e}")),
+        }
     } else {
         match calendar.event_by_instance_id(&instance_id) {
-            Ok(Some(ev)) => ev.delete().map_err(|e| format!("{e}")),
+            Ok(Some(mut ce)) => ce
+                .update_attendee_status(&user_email, partstat)
+                .map_err(|e| format!("{e}")),
             Ok(None) => Err(format!("Event not found: {id_str}")),
             Err(e) => Err(format!("{e}")),
         }

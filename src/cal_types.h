@@ -43,6 +43,8 @@ struct EventItem {
     QString color;
     bool readOnly = false;
     bool isRecurring = false;
+    QString rrule;
+    QString tzid;
     QString rsvp;
     QString organizerName;
     QString organizerEmail;
@@ -71,6 +73,8 @@ struct EventItem {
             {"color", color},
             {"readOnly", readOnly},
             {"isRecurring", isRecurring},
+            {"rrule", rrule},
+            {"tzid", tzid},
             {"rsvp", rsvp},
             {"organizerName", organizerName},
             {"organizerEmail", organizerEmail},
@@ -105,6 +109,8 @@ struct EventItem {
         e.color = obj.value("color").toString();
         e.readOnly = obj.value("read_only").toBool();
         e.isRecurring = obj.value("is_recurring").toBool();
+        e.rrule = obj.value("rrule").toString();
+        e.tzid = obj.value("tzid").toString();
         e.rsvp = obj.value("rsvp").toString();
         e.organizerName = obj.value("organizer_name").toString();
         e.organizerEmail = obj.value("organizer_email").toString();

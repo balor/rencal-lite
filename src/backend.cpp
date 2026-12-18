@@ -1,10 +1,12 @@
 #include "backend.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -247,6 +249,32 @@ QVariantList Backend::accounts() const {
     QVariantList out;
     for (const QString &k : order)
         out.append(byKey.value(k));
+    return out;
+}
+
+QStringList Backend::knownContacts() const {
+    QSet<QString> seen;
+    QStringList out;
+    for (const EventItem &ev : m_events) {
+        if (!ev.organizerEmail.isEmpty()) {
+            const QString lower = ev.organizerEmail.toLower();
+            if (!seen.contains(lower)) {
+                seen.insert(lower);
+                out.append(ev.organizerEmail);
+            }
+        }
+        for (const QVariant &v : ev.attendees) {
+            const QString email = v.toMap().value("email").toString().trimmed();
+            if (!email.isEmpty()) {
+                const QString lower = email.toLower();
+                if (!seen.contains(lower)) {
+                    seen.insert(lower);
+                    out.append(email);
+                }
+            }
+        }
+    }
+    out.sort(Qt::CaseInsensitive);
     return out;
 }
 
@@ -791,6 +819,22 @@ void Backend::createEvent(const QVariantMap &input) {
     obj["end_date"] = input.value("endDate").toString();
     obj["start_minutes"] = input.value("startMinutes").toInt();
     obj["end_minutes"] = input.value("endMinutes").toInt();
+    if (input.contains("rrule"))
+        obj["rrule"] = input.value("rrule").toString();
+    if (input.contains("tzid"))
+        obj["tzid"] = input.value("tzid").toString();
+    if (input.contains("attendees")) {
+        QJsonArray arr;
+        for (const QVariant &v : input.value("attendees").toList())
+            arr.append(v.toString());
+        obj["attendees"] = arr;
+    }
+    if (input.contains("reminders")) {
+        QJsonArray arr;
+        for (const QVariant &v : input.value("reminders").toList())
+            arr.append(v.toInt());
+        obj["reminders"] = arr;
+    }
 
     const QString calSlug = input.value("calendarSlug").toString();
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
@@ -827,6 +871,24 @@ void Backend::updateEvent(const QVariantMap &input) {
     obj["end_date"] = input.value("endDate").toString();
     obj["start_minutes"] = input.value("startMinutes").toInt();
     obj["end_minutes"] = input.value("endMinutes").toInt();
+    if (input.contains("rrule"))
+        obj["rrule"] = input.value("rrule").toString();
+    if (input.contains("tzid"))
+        obj["tzid"] = input.value("tzid").toString();
+    if (input.contains("recurrenceScope"))
+        obj["recurrence_scope"] = input.value("recurrenceScope").toString();
+    if (input.contains("attendees")) {
+        QJsonArray arr;
+        for (const QVariant &v : input.value("attendees").toList())
+            arr.append(v.toString());
+        obj["attendees"] = arr;
+    }
+    if (input.contains("reminders")) {
+        QJsonArray arr;
+        for (const QVariant &v : input.value("reminders").toList())
+            arr.append(v.toInt());
+        obj["reminders"] = arr;
+    }
 
     QStringList syncSlugs{input.value("calendarSlug").toString()};
     if (input.contains("newCalendarSlug"))
@@ -979,13 +1041,30 @@ void Backend::resizeEvent(const QString &eventKey, int newStartMinutes, int newE
 }
 
 void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
+    deleteEventScoped(calendarSlug, eventId, {}, QStringLiteral("this"));
+}
+
+void Backend::deleteEventScoped(
+    const QString &calendarSlug,
+    const QString &eventId,
+    const QString &uid,
+    const QString &scope) {
     if (!m_bridge)
         return;
     const QByteArray slugBytes = calendarSlug.toUtf8();
     const QByteArray idBytes = eventId.toUtf8();
-    m_pool.start(new FnTask([this, slugBytes, idBytes, calendarSlug] {
+    const QByteArray uidBytes = uid.toUtf8();
+    const QByteArray scopeBytes = (scope.isEmpty() ? QStringLiteral("this") : scope).toUtf8();
+    m_pool.start(new FnTask([this, slugBytes, idBytes, uidBytes, scopeBytes, calendarSlug] {
         QString err;
-        parseBridgeJson(rencal_bridge_delete_event(m_bridge.get(), slugBytes.constData(), idBytes.constData()), &err);
+        parseBridgeJson(
+            rencal_bridge_delete_event_scoped(
+                m_bridge.get(),
+                slugBytes.constData(),
+                idBytes.constData(),
+                uidBytes.isEmpty() ? nullptr : uidBytes.constData(),
+                scopeBytes.constData()),
+            &err);
         QMetaObject::invokeMethod(this, [this, err, calendarSlug] {
             if (!err.isEmpty()) {
                 setError(err);
@@ -997,6 +1076,59 @@ void Backend::deleteEvent(const QString &calendarSlug, const QString &eventId) {
             scheduleAutoSyncForSlugs({calendarSlug});
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::respondToInvite(
+    const QString &calendarSlug,
+    const QString &eventId,
+    const QString &status) {
+    if (!m_bridge)
+        return;
+    // Optimistically update RSVP state in-memory so the grid & dialog react in <1ms.
+    const QString key = calendarSlug + QLatin1Char(':') + eventId;
+    if (m_eventByKey.contains(key)) {
+        EventItem ev = m_eventByKey.value(key);
+        ev.rsvp = status;
+        m_eventByKey.insert(key, ev);
+        for (EventItem &item : m_events) {
+            if (item.key == key) {
+                item.rsvp = status;
+                break;
+            }
+        }
+        rebuildViews();
+        if (m_selectedEventKey == key)
+            emit selectedEventChanged();
+    }
+
+    const QByteArray slugBytes = calendarSlug.toUtf8();
+    const QByteArray idBytes = eventId.toUtf8();
+    const QByteArray statusBytes = status.toUtf8();
+    m_pool.start(new FnTask([this, slugBytes, idBytes, statusBytes, calendarSlug] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_rsvp(
+                m_bridge.get(),
+                slugBytes.constData(),
+                idBytes.constData(),
+                statusBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err, calendarSlug] {
+            if (!err.isEmpty()) {
+                setError(err);
+                loadEventsForCurrentRange();
+                return;
+            }
+            setError({});
+            loadEventsForCurrentRange();
+            scheduleAutoSyncForSlugs({calendarSlug});
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::copyToClipboard(const QString &text) {
+    if (auto *cb = QGuiApplication::clipboard())
+        cb->setText(text);
 }
 
 void Backend::search(const QString &query) {

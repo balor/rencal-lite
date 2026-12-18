@@ -965,6 +965,70 @@ else:
         QTRY_VERIFY(!backend.syncing());
         backend.waitForIdle();
     }
+
+    void backendHandlesRecurringScopesAndRsvp() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData + "/team/.caldir"));
+        QVERIFY(write(
+            calData + "/team/.caldir/config.toml",
+            "name = \"Team\"\n[remote]\nprovider = \"fake\"\nfake_account = \"me@example.com\"\n"));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+        QVERIFY(write(rencalCfg, "auto_sync_enabled = false\n"));
+
+        Backend backend(caldirCfg, rencalCfg);
+        backend.waitForIdle();
+
+        const QString todayIso = QDate::currentDate().toString(Qt::ISODate);
+        // Create weekly recurring event with attendee + reminder.
+        backend.createEvent(QVariantMap{
+            {"calendarSlug", "team"},
+            {"summary", "Weekly Sync"},
+            {"isAllDay", false},
+            {"startDate", todayIso},
+            {"endDate", todayIso},
+            {"startMinutes", 10 * 60},
+            {"endMinutes", 10 * 60 + 30},
+            {"rrule", "FREQ=WEEKLY;COUNT=4"},
+            {"attendees", QVariantList{"me@example.com", "alice@example.com"}},
+            {"reminders", QVariantList{15}},
+        });
+        QTRY_COMPARE(backend.totalEventsLoaded(), 4);
+        backend.waitForIdle();
+
+        // Find the first occurrence key and test RSVP -> declined.
+        auto *weekModel = qobject_cast<QAbstractItemModel *>(backend.weekModel());
+        QVERIFY(weekModel);
+        QString firstKey;
+        for (int i = 0; i < weekModel->rowCount(); ++i) {
+            const auto timed = weekModel->data(weekModel->index(i, 0), WeekModel::TimedEventsRole).toList();
+            if (!timed.isEmpty()) {
+                firstKey = timed.first().toMap().value("key").toString();
+                break;
+            }
+        }
+        QVERIFY(!firstKey.isEmpty());
+        backend.selectEvent(firstKey);
+        const QVariantMap ev = backend.selectedEvent();
+        QVERIFY(ev.value("isRecurring").toBool());
+        QCOMPARE(ev.value("rrule").toString(), QString("FREQ=WEEKLY;COUNT=4"));
+        QCOMPARE(ev.value("reminders").toList().size(), 1);
+        QCOMPARE(ev.value("reminders").toList().first().toInt(), 15);
+        QVERIFY(backend.knownContacts().contains("alice@example.com"));
+
+        // RSVP declined on this instance.
+        backend.respondToInvite("team", ev.value("id").toString(), "declined");
+        QCOMPARE(backend.selectedEvent().value("rsvp").toString(), QString("declined"));
+        backend.waitForIdle();
+        QCOMPARE(backend.selectedEvent().value("rsvp").toString(), QString("declined"));
+
+        // Delete entire recurring series ("all").
+        backend.deleteEventScoped("team", ev.value("id").toString(), ev.value("uid").toString(), "all");
+        QTRY_COMPARE(backend.totalEventsLoaded(), 0);
+        backend.waitForIdle();
+    }
 };
 
 QTEST_MAIN(renCalTests)

@@ -17,10 +17,33 @@ Dialog {
     property bool editMode: false
     property bool isCreating: false
     property var currentEvent: ({})
+    property string pendingScopeAction: "" // "save" | "delete"
+    property var pendingSavePayload: ({})
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.04))
+
+    readonly property var rrulePresets: [
+        { label: qsTr("Does not repeat"), value: "" },
+        { label: qsTr("Daily"), value: "FREQ=DAILY" },
+        { label: qsTr("Weekdays"), value: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" },
+        { label: qsTr("Weekly"), value: "FREQ=WEEKLY" },
+        { label: qsTr("Monthly"), value: "FREQ=MONTHLY" },
+        { label: qsTr("Yearly"), value: "FREQ=YEARLY" },
+        { label: qsTr("Custom"), value: "__custom__" }
+    ]
+
+    readonly property var reminderPresets: [
+        { label: qsTr("No reminder"), mins: -1 },
+        { label: qsTr("At time of event"), mins: 0 },
+        { label: qsTr("5 min before"), mins: 5 },
+        { label: qsTr("10 min before"), mins: 10 },
+        { label: qsTr("15 min before"), mins: 15 },
+        { label: qsTr("30 min before"), mins: 30 },
+        { label: qsTr("1 hour before"), mins: 60 },
+        { label: qsTr("1 day before"), mins: 1440 }
+    ]
 
     background: Rectangle {
         color: dlg.popoverBg
@@ -41,7 +64,16 @@ Dialog {
         open()
     }
 
-    function openForCreate(dateKey, startMinutes, isAllDay, endDateKey, endMinutes) {
+    function openForEdit(ev) {
+        currentEvent = ev || ({})
+        isCreating = false
+        editMode = true
+        populateFields(ev)
+        open()
+        summaryField.forceActiveFocus()
+    }
+
+    function openForCreate(dateKey, startMinutes, isAllDay, endDateKey, endMinutes, initialTitle) {
         const cals = backend.writableCalendars
         let defaultSlug = cals.length > 0 ? cals[0].slug : ""
         for (let i = 0; i < cals.length; ++i) {
@@ -55,8 +87,9 @@ Dialog {
         const eDate = (endDateKey && endDateKey !== "") ? endDateKey : sDate
         currentEvent = {
             id: "",
+            uid: "",
             calendarSlug: defaultSlug,
-            summary: "",
+            summary: initialTitle || "",
             description: "",
             location: "",
             url: "",
@@ -65,7 +98,13 @@ Dialog {
             endDate: eDate,
             startMinutes: sMin,
             endMinutes: eMin,
-            readOnly: false
+            readOnly: false,
+            isRecurring: false,
+            rrule: "",
+            tzid: backend.viewerTzid || "",
+            rsvp: "",
+            attendees: [],
+            reminders: []
         }
         isCreating = true
         editMode = true
@@ -89,6 +128,29 @@ Dialog {
         return h * 60 + m
     }
 
+    function describeRrule(rule) {
+        if (!rule) return ""
+        for (let i = 0; i < rrulePresets.length; ++i) {
+            if (rrulePresets[i].value === rule)
+                return rrulePresets[i].label
+        }
+        if (rule.indexOf("FREQ=DAILY") === 0) return qsTr("Daily") + " (" + rule + ")"
+        if (rule.indexOf("FREQ=WEEKLY") === 0) return qsTr("Weekly") + " (" + rule + ")"
+        if (rule.indexOf("FREQ=MONTHLY") === 0) return qsTr("Monthly") + " (" + rule + ")"
+        if (rule.indexOf("FREQ=YEARLY") === 0) return qsTr("Yearly") + " (" + rule + ")"
+        return rule
+    }
+
+    function describeReminders(list) {
+        if (!list || list.length === 0) return ""
+        const m = list[0]
+        for (let i = 0; i < reminderPresets.length; ++i) {
+            if (reminderPresets[i].mins === m)
+                return reminderPresets[i].label
+        }
+        return qsTr("%1 min before").arg(m)
+    }
+
     function populateFields(ev) {
         if (!ev) return
         summaryField.text = ev.summary || ""
@@ -99,6 +161,52 @@ Dialog {
         endTimeField.text = formatMins(ev.endMinutes !== undefined ? ev.endMinutes : 600)
         locationField.text = ev.location || ""
         descArea.text = ev.description || ""
+        tzField.text = ev.tzid || backend.viewerTzid || ""
+
+        const atts = ev.attendees || []
+        const emails = []
+        for (let i = 0; i < atts.length; ++i) {
+            if (atts[i].email) emails.push(atts[i].email)
+        }
+        attendeesField.text = emails.join(", ")
+
+        // Populate recurrence preset
+        const rule = ev.rrule || ""
+        let ruleIdx = 0
+        if (rule !== "") {
+            let matched = false
+            for (let i = 0; i < rrulePresets.length; ++i) {
+                if (rrulePresets[i].value === rule) {
+                    ruleIdx = i
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) {
+                ruleIdx = rrulePresets.length - 1 // Custom
+                customRruleField.text = rule
+            } else {
+                customRruleField.text = ""
+            }
+        } else {
+            customRruleField.text = ""
+        }
+        rruleCombo.currentIndex = ruleIdx
+
+        // Populate reminder preset
+        const rems = ev.reminders || []
+        let remIdx = 0
+        if (rems.length > 0) {
+            const firstM = rems[0]
+            for (let i = 0; i < reminderPresets.length; ++i) {
+                if (reminderPresets[i].mins === firstM) {
+                    remIdx = i
+                    break
+                }
+            }
+        }
+        reminderCombo.currentIndex = remIdx
+
         const cals = backend.writableCalendars
         let idx = 0
         for (let i = 0; i < cals.length; ++i) {
@@ -107,16 +215,60 @@ Dialog {
         calCombo.currentIndex = idx
     }
 
-    function save() {
+    function currentRruleValue() {
+        const idx = rruleCombo.currentIndex
+        if (idx < 0 || idx >= rrulePresets.length) return ""
+        const val = rrulePresets[idx].value
+        if (val === "__custom__") return customRruleField.text.trim()
+        return val
+    }
+
+    function currentRemindersValue() {
+        const idx = reminderCombo.currentIndex
+        if (idx <= 0 || idx >= reminderPresets.length) return []
+        return [reminderPresets[idx].mins]
+    }
+
+    function parseAttendeesList() {
+        const raw = attendeesField.text.split(/[,;\s]+/)
+        const out = []
+        for (let i = 0; i < raw.length; ++i) {
+            const e = raw[i].trim()
+            if (e !== "" && e.indexOf("@") > 0)
+                out.push(e)
+        }
+        return out
+    }
+
+    function contactSuggestions() {
+        const text = attendeesField.text
+        const parts = text.split(",")
+        const last = parts[parts.length - 1].trim().toLowerCase()
+        if (last.length < 2) return []
+        const all = backend.knownContacts || []
+        const hits = []
+        for (let i = 0; i < all.length && hits.length < 4; ++i) {
+            const c = all[i]
+            if (c.toLowerCase().indexOf(last) >= 0 && text.toLowerCase().indexOf(c.toLowerCase()) < 0)
+                hits.push(c)
+        }
+        return hits
+    }
+
+    function appendSuggestedContact(email) {
+        const parts = attendeesField.text.split(",")
+        parts[parts.length - 1] = " " + email
+        attendeesField.text = parts.map(function(p) { return p.trim() }).filter(function(p) { return p !== "" }).join(", ") + ", "
+        attendeesField.forceActiveFocus()
+    }
+
+    function buildSavePayload() {
         const title = summaryField.text.trim()
-        if (title === "") return
         const cals = backend.writableCalendars
         const chosenSlug = (calCombo.currentIndex >= 0 && calCombo.currentIndex < cals.length)
             ? cals[calCombo.currentIndex].slug
             : (currentEvent.calendarSlug || "")
-        if (chosenSlug === "") return
-
-        const payload = {
+        return {
             id: currentEvent.id || "",
             calendarSlug: isCreating ? chosenSlug : (currentEvent.calendarSlug || chosenSlug),
             newCalendarSlug: chosenSlug,
@@ -128,13 +280,60 @@ Dialog {
             startDate: startDateField.text.trim(),
             endDate: endDateField.text.trim() || startDateField.text.trim(),
             startMinutes: parseMins(startTimeField.text, 540),
-            endMinutes: parseMins(endTimeField.text, 600)
+            endMinutes: parseMins(endTimeField.text, 600),
+            rrule: currentRruleValue(),
+            attendees: parseAttendeesList(),
+            reminders: currentRemindersValue(),
+            tzid: tzField.text.trim()
         }
-        if (isCreating)
+    }
+
+    function save() {
+        const payload = buildSavePayload()
+        if (payload.summary === "" || payload.calendarSlug === "") return
+        if (isCreating) {
             backend.createEvent(payload)
-        else
-            backend.updateEvent(payload)
+            close()
+            return
+        }
+        if (currentEvent.isRecurring) {
+            pendingScopeAction = "save"
+            pendingSavePayload = payload
+            scopePopup.open()
+            return
+        }
+        backend.updateEvent(payload)
         close()
+    }
+
+    function requestDelete() {
+        if (currentEvent.isRecurring) {
+            pendingScopeAction = "delete"
+            scopePopup.open()
+            return
+        }
+        backend.deleteEvent(currentEvent.calendarSlug, currentEvent.id)
+        close()
+    }
+
+    function commitScope(scope) {
+        scopePopup.close()
+        if (pendingScopeAction === "save") {
+            const p = pendingSavePayload
+            p.recurrenceScope = scope
+            backend.updateEvent(p)
+        } else if (pendingScopeAction === "delete") {
+            backend.deleteEventScoped(currentEvent.calendarSlug, currentEvent.id, currentEvent.uid || "", scope)
+        }
+        pendingScopeAction = ""
+        close()
+    }
+
+    function applyRsvp(status) {
+        if (!currentEvent || !currentEvent.id) return
+        backend.respondToInvite(currentEvent.calendarSlug, currentEvent.id, status)
+        const updated = Object.assign({}, currentEvent, { rsvp: status })
+        currentEvent = updated
     }
 
     onClosed: {
@@ -143,7 +342,7 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        implicitWidth: 420
+        implicitWidth: 440
         spacing: 12
 
         // VIEW MODE
@@ -190,9 +389,29 @@ Dialog {
                         return sd === ed ? (sd + " · " + qsTr("All day")) : (sd + " – " + ed + " · " + qsTr("All day"))
                     const st = dlg.currentEvent.startTimeLabel || ""
                     const et = dlg.currentEvent.endTimeLabel || ""
-                    return sd + "  " + st + " – " + et
+                    const tz = dlg.currentEvent.tzid && dlg.currentEvent.tzid !== backend.viewerTzid
+                        ? (" (" + dlg.currentEvent.tzid + ")")
+                        : ""
+                    return sd + "  " + st + " – " + et + tz
                 }
                 font.pixelSize: 13
+                color: dlg.mutedColor
+            }
+
+            Label {
+                visible: !!dlg.currentEvent.isRecurring
+                Layout.fillWidth: true
+                text: qsTr("Repeats: %1").arg(dlg.describeRrule(dlg.currentEvent.rrule) || qsTr("Recurring"))
+                font.pixelSize: 12
+                color: dlg.mutedColor
+                elide: Text.ElideRight
+            }
+
+            Label {
+                visible: (dlg.currentEvent.reminders || []).length > 0
+                Layout.fillWidth: true
+                text: qsTr("Reminder: %1").arg(dlg.describeReminders(dlg.currentEvent.reminders))
+                font.pixelSize: 12
                 color: dlg.mutedColor
             }
 
@@ -205,22 +424,75 @@ Dialog {
                 wrapMode: Text.Wrap
             }
 
-            RenButton {
+            RowLayout {
                 visible: (dlg.currentEvent.conferenceUrl || "") !== ""
-                text: qsTr("Join meeting")
-                variant: "primary"
-                uppercase: true
-                onClicked: backend.openExternalUrl(dlg.currentEvent.conferenceUrl)
+                Layout.fillWidth: true
+                spacing: 8
+
+                RenButton {
+                    text: qsTr("Join meeting")
+                    variant: "primary"
+                    uppercase: true
+                    onClicked: backend.openExternalUrl(dlg.currentEvent.conferenceUrl)
+                }
+
+                RenButton {
+                    text: qsTr("Copy link")
+                    variant: "secondary"
+                    uppercase: true
+                    onClicked: backend.copyToClipboard(dlg.currentEvent.conferenceUrl)
+                }
+            }
+
+            // RSVP bar for invited events
+            RowLayout {
+                visible: (dlg.currentEvent.rsvp || "") !== "" && !dlg.currentEvent.readOnly
+                Layout.fillWidth: true
+                spacing: 6
+
+                Label {
+                    text: qsTr("Going?")
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    color: dlg.mutedColor
+                    rightPadding: 4
+                }
+
+                RenButton {
+                    objectName: "rsvpYesButton"
+                    text: qsTr("Yes")
+                    variant: dlg.currentEvent.rsvp === "accepted" ? "active" : "secondary"
+                    uppercase: true
+                    onClicked: dlg.applyRsvp("accepted")
+                }
+
+                RenButton {
+                    objectName: "rsvpMaybeButton"
+                    text: qsTr("Maybe")
+                    variant: dlg.currentEvent.rsvp === "tentative" ? "active" : "secondary"
+                    uppercase: true
+                    onClicked: dlg.applyRsvp("tentative")
+                }
+
+                RenButton {
+                    objectName: "rsvpNoButton"
+                    text: qsTr("No")
+                    variant: dlg.currentEvent.rsvp === "declined" ? "active" : "secondary"
+                    uppercase: true
+                    onClicked: dlg.applyRsvp("declined")
+                }
+
+                Item { Layout.fillWidth: true }
             }
 
             ScrollView {
                 visible: (dlg.currentEvent.description || "") !== ""
                 Layout.fillWidth: true
-                Layout.maximumHeight: 160
+                Layout.maximumHeight: 150
                 clip: true
 
                 Label {
-                    width: 400
+                    width: 416
                     text: dlg.currentEvent.description || ""
                     font.pixelSize: 12
                     color: theme.foreground
@@ -264,10 +536,7 @@ Dialog {
                     text: qsTr("Delete")
                     variant: "ghost"
                     uppercase: true
-                    onClicked: {
-                        backend.deleteEvent(dlg.currentEvent.calendarSlug, dlg.currentEvent.id)
-                        dlg.close()
-                    }
+                    onClicked: dlg.requestDelete()
                 }
 
                 Item { Layout.fillWidth: true }
@@ -296,7 +565,7 @@ Dialog {
         ColumnLayout {
             visible: dlg.editMode
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 8
 
             Label {
                 text: dlg.isCreating ? qsTr("New event") : qsTr("Edit event")
@@ -330,9 +599,23 @@ Dialog {
                 }
             }
 
-            RenCheckBox {
-                id: allDayCheck
-                text: qsTr("All day")
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                RenCheckBox {
+                    id: allDayCheck
+                    text: qsTr("All day")
+                }
+
+                Item { Layout.fillWidth: true }
+
+                RenInput {
+                    id: tzField
+                    visible: !allDayCheck.checked
+                    Layout.preferredWidth: 185
+                    placeholderText: qsTr("Timezone (IANA)")
+                }
             }
 
             RowLayout {
@@ -371,15 +654,85 @@ Dialog {
                 }
             }
 
+            // Recurrence + Reminder row
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ComboBox {
+                    id: rruleCombo
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    font.pixelSize: 12
+                    model: dlg.rrulePresets
+                    textRole: "label"
+                    Material.roundedScale: Material.NotRounded
+                    background: Rectangle {
+                        radius: 0
+                        color: Qt.alpha(theme.foreground, 0.05)
+                        border.width: 1
+                        border.color: dlg.borderColor
+                    }
+                }
+
+                ComboBox {
+                    id: reminderCombo
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    font.pixelSize: 12
+                    model: dlg.reminderPresets
+                    textRole: "label"
+                    Material.roundedScale: Material.NotRounded
+                    background: Rectangle {
+                        radius: 0
+                        color: Qt.alpha(theme.foreground, 0.05)
+                        border.width: 1
+                        border.color: dlg.borderColor
+                    }
+                }
+            }
+
+            RenInput {
+                id: customRruleField
+                visible: rruleCombo.currentIndex === dlg.rrulePresets.length - 1
+                Layout.fillWidth: true
+                placeholderText: qsTr("RRULE (e.g. FREQ=WEEKLY;INTERVAL=2)")
+            }
+
             RenInput {
                 id: locationField
                 Layout.fillWidth: true
                 placeholderText: qsTr("Location")
             }
 
+            RenInput {
+                id: attendeesField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Attendees (comma-separated emails)")
+            }
+
+            // Clickable contact suggestions from existing events
+            Flow {
+                readonly property var suggestions: dlg.contactSuggestions()
+                visible: suggestions.length > 0
+                Layout.fillWidth: true
+                spacing: 4
+
+                Repeater {
+                    model: parent.suggestions
+                    delegate: RenButton {
+                        required property string modelData
+                        text: modelData
+                        fontSize: 11
+                        variant: "secondary"
+                        onClicked: dlg.appendSuggestedContact(modelData)
+                    }
+                }
+            }
+
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 84
+                Layout.preferredHeight: 74
                 radius: 0
                 color: Qt.alpha(theme.foreground, 0.05)
                 border.width: 1
@@ -422,6 +775,71 @@ Dialog {
                     enabled: summaryField.text.trim() !== "" && backend.writableCalendars.length > 0
                     onClicked: dlg.save()
                 }
+            }
+        }
+    }
+
+    // Recurring event scope prompt (This / Following / All)
+    Popup {
+        id: scopePopup
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 18
+        Material.roundedScale: Material.NotRounded
+
+        background: Rectangle {
+            color: dlg.popoverBg
+            border.color: dlg.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.5)
+        }
+
+        contentItem: ColumnLayout {
+            implicitWidth: 300
+            spacing: 10
+
+            Label {
+                text: dlg.pendingScopeAction === "delete"
+                    ? qsTr("Delete recurring event")
+                    : qsTr("Edit recurring event")
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                font.capitalization: Font.AllUppercase
+                color: theme.foreground
+            }
+
+            RenButton {
+                Layout.fillWidth: true
+                text: qsTr("This event")
+                variant: "secondary"
+                onClicked: dlg.commitScope("this")
+            }
+
+            RenButton {
+                Layout.fillWidth: true
+                text: qsTr("This and following")
+                variant: "secondary"
+                onClicked: dlg.commitScope("following")
+            }
+
+            RenButton {
+                Layout.fillWidth: true
+                text: qsTr("All events")
+                variant: dlg.pendingScopeAction === "delete" ? "destructive" : "secondary"
+                onClicked: dlg.commitScope("all")
+            }
+
+            RenButton {
+                Layout.fillWidth: true
+                text: qsTr("Cancel")
+                variant: "ghost"
+                uppercase: true
+                onClicked: scopePopup.close()
             }
         }
     }
