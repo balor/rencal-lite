@@ -85,6 +85,7 @@ struct CalendarDto {
 #[derive(Serialize)]
 struct SnapshotDto {
     calendars: Vec<CalendarDto>,
+    providers: Vec<String>,
     calendar_dir: String,
     time_format: String,
     default_calendar: Option<String>,
@@ -92,6 +93,7 @@ struct SnapshotDto {
     default_view: String,
     auto_sync_enabled: bool,
     show_week_numbers: bool,
+    default_reminder_minutes: i32,
     groups: BTreeMap<String, Vec<String>>,
     viewer_tzid: String,
 }
@@ -163,10 +165,17 @@ struct SyncFailureDto {
 }
 
 #[derive(Serialize)]
+struct MassDeleteDto {
+    calendar_slug: String,
+    delete_count: u32,
+}
+
+#[derive(Serialize)]
 struct SyncResultDto {
     synced_calendars: usize,
     changed_calendars: usize,
     failures: Vec<SyncFailureDto>,
+    pending_mass_deletes: Vec<MassDeleteDto>,
 }
 
 const DEFAULT_COLORS: &[&str] = &[
@@ -728,6 +737,7 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
     let default_view = match rtable.get("default_view").and_then(|v| v.as_str()) {
         Some("month") => "month".to_string(),
         Some("day") => "day".to_string(),
+        Some("year") => "year".to_string(),
         _ => "week".to_string(),
     };
     let auto_sync_enabled = rtable
@@ -738,11 +748,24 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         .get("show_week_numbers")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let default_reminder_minutes = rtable
+        .get("default_reminder_minutes")
+        .and_then(|v| v.as_integer())
+        .map(|n| n as i32)
+        .unwrap_or(10);
+    let mut providers: Vec<String> = guard
+        .providers()
+        .slugs()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    providers.sort();
     let groups = read_groups_from_table(&rtable);
     let viewer_tzid = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string());
 
     ok_json(SnapshotDto {
         calendars,
+        providers,
         calendar_dir,
         time_format,
         default_calendar,
@@ -750,6 +773,7 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         default_view,
         auto_sync_enabled,
         show_week_numbers,
+        default_reminder_minutes,
         groups,
         viewer_tzid,
     })
@@ -1445,6 +1469,7 @@ enum SyncSpec {
 
 struct SyncOutcome {
     changed: bool,
+    mass_delete: Option<MassDeleteDto>,
     result: Result<(), SyncFailureDto>,
 }
 
@@ -1507,7 +1532,11 @@ fn discover_sync_specs(
     specs
 }
 
-fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -> SyncResultDto {
+fn sync_calendars_impl(
+    bridge: &RencalBridge,
+    filter_slugs: Option<&[String]>,
+    force_deletes: bool,
+) -> SyncResultDto {
     let profile = std::env::var_os("RENCAL_PROFILE").is_some();
     let total_t0 = Instant::now();
 
@@ -1539,6 +1568,7 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
                                 }
                                 return SyncOutcome {
                                     changed: false,
+                                    mass_delete: None,
                                     result: Err(SyncFailureDto {
                                         calendar_slug: Some(slug),
                                         message,
@@ -1559,6 +1589,7 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
                         let mut in_count = 0usize;
                         let mut out_count = 0usize;
                         let mut changed = false;
+                        let mut mass_delete: Option<MassDeleteDto> = None;
 
                         let result: Result<(), SyncFailureDto> = async {
                             let remote = remote_res.map_err(|msg| SyncFailureDto {
@@ -1613,7 +1644,7 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
                                     .iter()
                                     .filter(|c| matches!(c, EventChange::Delete(_)))
                                     .count() as u32;
-                                if delete_count < MASS_DELETE_THRESHOLD {
+                                if force_deletes || delete_count < MASS_DELETE_THRESHOLD {
                                     let push_t0 = Instant::now();
                                     let push_res = connection.apply_outgoing_diff(&diff).await;
                                     push_ms = push_t0.elapsed().as_millis();
@@ -1623,6 +1654,11 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
                                         calendar_slug: Some(slug.clone()),
                                         message: format!("{e}"),
                                     })?;
+                                } else {
+                                    mass_delete = Some(MassDeleteDto {
+                                        calendar_slug: slug.clone(),
+                                        delete_count,
+                                    });
                                 }
                             }
 
@@ -1638,13 +1674,18 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
                             );
                         }
 
-                        SyncOutcome { changed, result }
+                        SyncOutcome {
+                            changed,
+                            mass_delete,
+                            result,
+                        }
                     });
 
                     match handle.await {
                         Ok(outcome) => outcome,
                         Err(e) => SyncOutcome {
                             changed: false,
+                            mass_delete: None,
                             result: Err(SyncFailureDto {
                                 calendar_slug: None,
                                 message: format!("sync task panicked: {e}"),
@@ -1660,10 +1701,16 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
 
     let synced_calendars = outcomes.iter().filter(|o| o.result.is_ok()).count();
     let changed_calendars = outcomes.iter().filter(|o| o.changed).count();
-    let failures: Vec<SyncFailureDto> = outcomes
-        .into_iter()
-        .filter_map(|o| o.result.err())
-        .collect();
+    let mut failures = Vec::new();
+    let mut pending_mass_deletes = Vec::new();
+    for o in outcomes {
+        if let Some(md) = o.mass_delete {
+            pending_mass_deletes.push(md);
+        }
+        if let Err(err) = o.result {
+            failures.push(err);
+        }
+    }
 
     if profile {
         let scope = match filter_slugs {
@@ -1681,6 +1728,7 @@ fn sync_calendars_impl(bridge: &RencalBridge, filter_slugs: Option<&[String]>) -
         synced_calendars,
         changed_calendars,
         failures,
+        pending_mass_deletes,
     }
 }
 
@@ -1690,7 +1738,7 @@ pub extern "C" fn rencal_bridge_sync(bridge: *mut RencalBridge) -> *mut c_char {
         return err_json("bridge not initialized");
     }
     let bridge = unsafe { &*bridge };
-    ok_json(sync_calendars_impl(bridge, None))
+    ok_json(sync_calendars_impl(bridge, None, false))
 }
 
 #[unsafe(no_mangle)]
@@ -1709,7 +1757,26 @@ pub extern "C" fn rencal_bridge_sync_calendars(
         Ok(v) => v,
         Err(e) => return err_json(format!("invalid slugs_json: {e}")),
     };
-    ok_json(sync_calendars_impl(bridge, Some(&slugs)))
+    ok_json(sync_calendars_impl(bridge, Some(&slugs), false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_sync_force_deletes(
+    bridge: *mut RencalBridge,
+    slugs_json: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(raw) = cstr_opt(slugs_json) else {
+        return err_json("missing slugs_json");
+    };
+    let slugs: Vec<String> = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("invalid slugs_json: {e}")),
+    };
+    ok_json(sync_calendars_impl(bridge, Some(&slugs), true))
 }
 
 #[unsafe(no_mangle)]
@@ -1804,11 +1871,71 @@ pub extern "C" fn rencal_bridge_set_default_view(
     let Some(view_str) = cstr_opt(view) else {
         return err_json("missing view");
     };
-    if !matches!(view_str.as_str(), "month" | "week" | "day") {
-        return err_json("expected month, week, or day");
+    if !matches!(view_str.as_str(), "month" | "week" | "day" | "year") {
+        return err_json("expected month, week, day, or year");
     }
     let mut table = load_rencal_table(&bridge.rencal_config_path);
     table.insert("default_view".to_string(), toml::Value::String(view_str));
+    match save_rencal_table(&bridge.rencal_config_path, &table) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_auto_sync(
+    bridge: *mut RencalBridge,
+    enabled: i32,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let mut table = load_rencal_table(&bridge.rencal_config_path);
+    table.insert(
+        "auto_sync_enabled".to_string(),
+        toml::Value::Boolean(enabled != 0),
+    );
+    match save_rencal_table(&bridge.rencal_config_path, &table) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_show_week_numbers(
+    bridge: *mut RencalBridge,
+    enabled: i32,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let mut table = load_rencal_table(&bridge.rencal_config_path);
+    table.insert(
+        "show_week_numbers".to_string(),
+        toml::Value::Boolean(enabled != 0),
+    );
+    match save_rencal_table(&bridge.rencal_config_path, &table) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_default_reminder(
+    bridge: *mut RencalBridge,
+    minutes: i32,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let mut table = load_rencal_table(&bridge.rencal_config_path);
+    table.insert(
+        "default_reminder_minutes".to_string(),
+        toml::Value::Integer(minutes as i64),
+    );
     match save_rencal_table(&bridge.rencal_config_path, &table) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e),
@@ -1839,6 +1966,489 @@ pub extern "C" fn rencal_bridge_create_local_calendar(
     match guard.create_calendar(&base_slug, Some(cfg)) {
         Ok(cal) => ok_json(cal.slug().unwrap_or_default().to_string()),
         Err(e) => err_json(format!("{e}")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_rename_calendar(
+    bridge: *mut RencalBridge,
+    slug: *const c_char,
+    new_name: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(slug_str) = cstr_opt(slug) else {
+        return err_json("missing slug");
+    };
+    let Some(name_str) = cstr_opt(new_name) else {
+        return err_json("missing new_name");
+    };
+    let cal_path = bridge.caldir.read().config().data_dir().join(&slug_str);
+    if !cal_path.is_dir() {
+        return err_json(format!("Calendar not found: {slug_str}"));
+    }
+    let cfg_path = cal_path.join(".caldir").join("config.toml");
+    let mut cfg = CalendarConfig::load_optional(&cfg_path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    cfg.set_name(Some(name_str.trim().to_string()));
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match cfg.write(&cfg_path) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(format!("{e}")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_calendar_color(
+    bridge: *mut RencalBridge,
+    slug: *const c_char,
+    color: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(slug_str) = cstr_opt(slug) else {
+        return err_json("missing slug");
+    };
+    let Some(color_str) = cstr_opt(color) else {
+        return err_json("missing color");
+    };
+    let cal_path = bridge.caldir.read().config().data_dir().join(&slug_str);
+    if !cal_path.is_dir() {
+        return err_json(format!("Calendar not found: {slug_str}"));
+    }
+    let cfg_path = cal_path.join(".caldir").join("config.toml");
+    let mut cfg = CalendarConfig::load_optional(&cfg_path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    cfg.set_color(Some(color_str.trim().to_string()));
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match cfg.write(&cfg_path) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(format!("{e}")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_delete_calendar(
+    bridge: *mut RencalBridge,
+    slug: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(slug_str) = cstr_opt(slug) else {
+        return err_json("missing slug");
+    };
+    if slug_str.contains('/') || slug_str.contains("..") {
+        return err_json("invalid calendar slug");
+    }
+    let cal_path = bridge.caldir.read().config().data_dir().join(&slug_str);
+    if cal_path.is_dir() {
+        if let Err(e) = std::fs::remove_dir_all(&cal_path) {
+            return err_json(format!("failed to remove calendar: {e}"));
+        }
+    }
+    bridge.cache.mark_stale(Some(&slug_str));
+    let mut guard = bridge.caldir.write();
+    if guard.config().default_calendar_slug() == Some(slug_str.as_str()) {
+        let mut cfg = guard.config().clone();
+        cfg.set_default_calendar_slug(None);
+        let _ = guard.save_config(cfg);
+    }
+    ok_json(true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_set_default_calendar(
+    bridge: *mut RencalBridge,
+    slug: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let slug_opt = cstr_opt(slug);
+    let mut guard = bridge.caldir.write();
+    let mut cfg = guard.config().clone();
+    cfg.set_default_calendar_slug(slug_opt);
+    match guard.save_config(cfg) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(format!("{e}")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_delete_account(
+    bridge: *mut RencalBridge,
+    provider: *const c_char,
+    account: *const c_char,
+) -> *mut c_char {
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(prov_str) = cstr_opt(provider) else {
+        return err_json("missing provider");
+    };
+    let Some(acc_str) = cstr_opt(account) else {
+        return err_json("missing account");
+    };
+    let data_dir = bridge.caldir.read().config().data_dir();
+    let mut removed = Vec::new();
+    for cal in list_calendar_configs_fast(&data_dir) {
+        let matches = cal
+            .config
+            .as_ref()
+            .and_then(|c| c.remote_config())
+            .is_some_and(|r| {
+                r.provider_slug().to_string() == prov_str
+                    && r.account_identifier() == Some(acc_str.as_str())
+            });
+        if matches {
+            let path = data_dir.join(&cal.slug);
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                return err_json(format!("failed to remove {}: {e}", cal.slug));
+            }
+            bridge.cache.mark_stale(Some(&cal.slug));
+            removed.push(cal.slug);
+        }
+    }
+    ok_json(removed.len())
+}
+
+#[derive(Deserialize)]
+struct ConnectProviderInput {
+    provider: String,
+    #[serde(default = "default_true")]
+    hosted: bool,
+    #[serde(default)]
+    credentials: HashMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize)]
+struct ConnectFieldDto {
+    id: String,
+    label: String,
+    secret: bool,
+}
+
+#[derive(Serialize)]
+struct ConnectProviderDto {
+    status: String, // "done" | "needs_credentials"
+    added_calendars: usize,
+    fields: Vec<ConnectFieldDto>,
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Ok(hi), Ok(lo)) = (
+                u8::from_str_radix(&s[i + 1..i + 2], 16),
+                u8::from_str_radix(&s[i + 2..i + 3], 16),
+            )
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_query_params(request_line: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(target) = request_line.split_whitespace().nth(1) else {
+        return out;
+    };
+    let Some((_, query)) = target.split_once('?') else {
+        return out;
+    };
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(percent_decode(k), percent_decode(v));
+    }
+    out
+}
+
+async fn await_oauth_callback(
+    listener: tokio::net::TcpListener,
+) -> Result<HashMap<String, String>, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (mut stream, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        listener.accept(),
+    )
+    .await
+    .map_err(|_| "Timed out waiting for browser OAuth callback".to_string())?
+    .map_err(|e| format!("Callback accept failed: {e}"))?;
+
+    let mut reader = BufReader::new(&mut stream);
+    let mut req_line = String::new();
+    reader
+        .read_line(&mut req_line)
+        .await
+        .map_err(|e| format!("Callback read failed: {e}"))?;
+
+    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body><h2>Authentication complete</h2><p>You can close this tab and return to renCal.</p></body></html>";
+    let _ = stream.write_all(html.as_bytes()).await;
+    let _ = stream.flush().await;
+
+    let params = parse_query_params(&req_line);
+    if let Some(err) = params.get("error") {
+        return Err(format!("OAuth provider returned error: {err}"));
+    }
+    Ok(params)
+}
+
+fn open_browser_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open browser: {e}"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rencal_bridge_connect_provider(
+    bridge: *mut RencalBridge,
+    input_json: *const c_char,
+) -> *mut c_char {
+    use caldir_core::ProviderSlug;
+    use caldir_core::rpc::{
+        ConnectResponse, ConnectStepKind, CredentialsData, FieldType, HostedOAuthData, OAuthData,
+    };
+
+    if bridge.is_null() {
+        return err_json("bridge not initialized");
+    }
+    let bridge = unsafe { &*bridge };
+    let Some(raw) = cstr_opt(input_json) else {
+        return err_json("missing input_json");
+    };
+    let input: ConnectProviderInput = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("invalid input_json: {e}")),
+    };
+
+    let provider = match bridge
+        .caldir
+        .read()
+        .provider(&ProviderSlug::from(input.provider.as_str()))
+        .cloned()
+    {
+        Ok(p) => p,
+        Err(e) => return err_json(format!("{e}")),
+    };
+
+    let connect_res: Result<ConnectProviderDto, String> = bridge.rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Failed to bind localhost callback: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read callback port: {e}"))?
+            .port();
+        let redirect_uri = format!("http://localhost:{port}/callback");
+
+        let mut options = serde_json::Map::new();
+        options.insert("hosted".to_string(), serde_json::Value::Bool(input.hosted));
+        options.insert(
+            "redirect_uri".to_string(),
+            serde_json::Value::String(redirect_uri.clone()),
+        );
+
+        let mut data = serde_json::Map::new();
+        for (k, v) in input.credentials {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                data.insert(k, serde_json::Value::String(trimmed.to_string()));
+            }
+        }
+
+        let mut listener = Some(listener);
+        loop {
+            let resp = provider
+                .connect(options.clone(), data)
+                .await
+                .map_err(|e| format!("{e}"))?;
+            match resp {
+                ConnectResponse::Done {
+                    account_identifier,
+                    calendars,
+                } => {
+                    let cal_configs = match calendars {
+                        Some(list) => list,
+                        None => {
+                            let id = account_identifier.ok_or_else(|| {
+                                "Provider completed without account identifier or calendars"
+                                    .to_string()
+                            })?;
+                            provider
+                                .provider_account(id)
+                                .list_calendars()
+                                .await
+                                .map_err(|e| format!("Failed to list calendars: {e}"))?
+                        }
+                    };
+
+                    let mut added_slugs = Vec::new();
+                    let mut first_writable = None;
+                    {
+                        let guard = bridge.caldir.read();
+                        let existing: Vec<CalendarConfig> =
+                            list_calendar_configs_fast(&guard.config().data_dir())
+                                .into_iter()
+                                .filter_map(|c| c.config)
+                                .collect();
+                        for cfg in cal_configs {
+                            let already = cfg.remote_config().is_some_and(|rc| {
+                                existing.iter().any(|e| e.remote_config() == Some(rc))
+                            });
+                            if already {
+                                continue;
+                            }
+                            let is_ro = cfg.read_only() == Some(true);
+                            let base_slug = Calendar::base_slug_for(cfg.name());
+                            let created = guard
+                                .create_calendar(&base_slug, Some(cfg))
+                                .map_err(|e| format!("{e}"))?;
+                            if let Some(slug) = created.slug() {
+                                if first_writable.is_none() && !is_ro {
+                                    first_writable = Some(slug.to_string());
+                                }
+                                added_slugs.push(slug.to_string());
+                            }
+                        }
+                    }
+
+                    if let Some(def_slug) = first_writable {
+                        let mut guard = bridge.caldir.write();
+                        if guard.config().default_calendar_slug().is_none() {
+                            let mut cfg = guard.config().clone();
+                            cfg.set_default_calendar_slug(Some(def_slug));
+                            let _ = guard.save_config(cfg);
+                        }
+                    }
+
+                    return Ok(ConnectProviderDto {
+                        status: "done".to_string(),
+                        added_calendars: added_slugs.len(),
+                        fields: Vec::new(),
+                    });
+                }
+                ConnectResponse::NeedsInput {
+                    step: ConnectStepKind::Credentials,
+                    data: step_data,
+                } => {
+                    let creds: CredentialsData = serde_json::from_value(step_data)
+                        .map_err(|e| format!("Invalid credential step: {e}"))?;
+                    let fields = creds
+                        .fields
+                        .into_iter()
+                        .map(|f| ConnectFieldDto {
+                            id: f.id,
+                            label: f.label,
+                            secret: matches!(f.field_type, FieldType::Password),
+                        })
+                        .collect();
+                    return Ok(ConnectProviderDto {
+                        status: "needs_credentials".to_string(),
+                        added_calendars: 0,
+                        fields,
+                    });
+                }
+                ConnectResponse::NeedsInput {
+                    step: ConnectStepKind::OAuthRedirect,
+                    data: step_data,
+                } => {
+                    let l = listener
+                        .take()
+                        .ok_or_else(|| "Multiple OAuth redirects not supported".to_string())?;
+                    let oauth: OAuthData = serde_json::from_value(step_data)
+                        .map_err(|e| format!("Invalid OAuth redirect data: {e}"))?;
+                    open_browser_url(&oauth.authorization_url)?;
+                    let params = await_oauth_callback(l).await?;
+                    let code = params
+                        .get("code")
+                        .cloned()
+                        .ok_or_else(|| "OAuth callback missing code".to_string())?;
+                    let state = params
+                        .get("state")
+                        .cloned()
+                        .ok_or_else(|| "OAuth callback missing state".to_string())?;
+                    if state != oauth.state {
+                        return Err("OAuth state mismatch".to_string());
+                    }
+                    let mut next = serde_json::Map::new();
+                    next.insert("code".into(), serde_json::Value::String(code));
+                    next.insert("state".into(), serde_json::Value::String(state));
+                    next.insert(
+                        "redirect_uri".into(),
+                        serde_json::Value::String(redirect_uri.clone()),
+                    );
+                    data = next;
+                }
+                ConnectResponse::NeedsInput {
+                    step: ConnectStepKind::HostedOAuth,
+                    data: step_data,
+                } => {
+                    let l = listener
+                        .take()
+                        .ok_or_else(|| "Multiple OAuth redirects not supported".to_string())?;
+                    let hosted: HostedOAuthData = serde_json::from_value(step_data)
+                        .map_err(|e| format!("Invalid hosted OAuth data: {e}"))?;
+                    open_browser_url(&hosted.url)?;
+                    let params = await_oauth_callback(l).await?;
+                    let mut next = serde_json::Map::new();
+                    for (k, v) in params {
+                        next.insert(k, serde_json::Value::String(v));
+                    }
+                    data = next;
+                }
+                ConnectResponse::NeedsInput {
+                    step: ConnectStepKind::NeedsSetup,
+                    ..
+                } => {
+                    return Err("Provider requires custom credentials or setup before connecting".to_string());
+                }
+            }
+        }
+    });
+
+    match connect_res {
+        Ok(dto) => ok_json(dto),
+        Err(e) => err_json(e),
     }
 }
 
@@ -1956,7 +2566,7 @@ mod tests {
         std::fs::write(dot.join("config.toml"), "this is = [not valid toml").unwrap();
 
         let bridge = env.init_bridge();
-        let res = sync_calendars_impl(&bridge, None);
+        let res = sync_calendars_impl(&bridge, None, false);
         assert_eq!(res.synced_calendars, 0);
         assert_eq!(res.changed_calendars, 0);
         assert_eq!(res.failures.len(), 1);
@@ -1983,7 +2593,7 @@ else:
         env.add_remote_calendar("work", "fake", "fake_id = \"cal-1\"");
 
         let bridge = env.init_bridge();
-        let res = sync_calendars_impl(&bridge, None);
+        let res = sync_calendars_impl(&bridge, None, false);
         assert!(res.failures.is_empty(), "failures: {:?}", res.failures.len());
         assert_eq!(res.synced_calendars, 1);
         assert_eq!(res.changed_calendars, 0);
@@ -2023,7 +2633,7 @@ else:
         bad_ev.end = Some(EventTime::Date(today.succ_opt().unwrap()));
         cal.create_event(bad_ev).unwrap();
 
-        let res = sync_calendars_impl(&bridge, None);
+        let res = sync_calendars_impl(&bridge, None, false);
         assert_eq!(res.failures.len(), 1);
         assert_eq!(res.changed_calendars, 1);
     }
@@ -2052,7 +2662,7 @@ print(json.dumps({{"status": "success", "data": []}}))
 
         let bridge = env.init_bridge();
         let t0 = Instant::now();
-        let res = sync_calendars_impl(&bridge, None);
+        let res = sync_calendars_impl(&bridge, None, false);
         let elapsed_ms = t0.elapsed().as_millis();
         assert!(res.failures.is_empty());
         assert_eq!(res.synced_calendars, 2);
@@ -2064,7 +2674,7 @@ print(json.dumps({{"status": "success", "data": []}}))
 
         // Targeted sync must only hit cal-a.
         std::fs::write(&log_file, "").unwrap();
-        let targeted = sync_calendars_impl(&bridge, Some(&["cal-a".to_string()]));
+        let targeted = sync_calendars_impl(&bridge, Some(&["cal-a".to_string()]), false);
         assert!(targeted.failures.is_empty());
         assert_eq!(targeted.synced_calendars, 1);
         let calls = std::fs::read_to_string(&log_file).unwrap();

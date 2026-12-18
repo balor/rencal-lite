@@ -1065,6 +1065,60 @@ else:
         // Re-checking in same window deduplicates (fires 0).
         QCOMPARE(scheduler.checkAt(baseMs + 25 * 1000), 0);
     }
+
+    void backendManagesCalendarsGroupsAndGeneralSettings() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        {
+            Backend backend(caldirCfg, rencalCfg);
+            backend.waitForIdle();
+            backend.createLocalCalendar("Scratch", "#33b679");
+            QTRY_COMPARE(backend.calendarCount(), 1);
+            backend.waitForIdle();
+
+            backend.renameCalendar("scratch", "Renamed Scratch");
+            backend.setCalendarColor("scratch", "#f4511e");
+            backend.setDefaultCalendar("scratch");
+            backend.setAutoSyncEnabled(false);
+            backend.setShowWeekNumbers(true);
+            backend.setDefaultReminderMinutes(15);
+            backend.createGroup("Focus");
+            backend.waitForIdle();
+            QVERIFY(backend.groups().contains("Focus"));
+
+            backend.renameGroup("Focus", "Deep Work");
+            backend.waitForIdle();
+            QVERIFY(backend.groups().contains("Deep Work"));
+            QVERIFY(!backend.groups().contains("Focus"));
+
+            backend.deleteGroup("Deep Work");
+            backend.waitForIdle();
+            QVERIFY(!backend.groups().contains("Deep Work"));
+        }
+
+        // Confirm persistence across restart + calendar deletion.
+        {
+            Backend reloaded(caldirCfg, rencalCfg);
+            reloaded.waitForIdle();
+            QCOMPARE(reloaded.autoSyncEnabled(), false);
+            QCOMPARE(reloaded.showWeekNumbers(), true);
+            QCOMPARE(reloaded.defaultReminderMinutes(), 15);
+            QCOMPARE(reloaded.defaultCalendarSlug(), QString("scratch"));
+            const auto writable = reloaded.writableCalendars();
+            QCOMPARE(writable.size(), 1);
+            QCOMPARE(writable.first().toMap().value("name").toString(), QString("Renamed Scratch"));
+            QCOMPARE(writable.first().toMap().value("color").toString(), QString("#f4511e"));
+
+            reloaded.deleteCalendar("scratch");
+            QTRY_COMPARE(reloaded.calendarCount(), 0);
+            reloaded.waitForIdle();
+        }
+    }
 };
 
 QTEST_MAIN(renCalTests)

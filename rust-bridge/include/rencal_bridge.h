@@ -59,14 +59,33 @@ char *rencal_bridge_rsvp(
 
 char *rencal_bridge_sync(RencalBridge *bridge);
 char *rencal_bridge_sync_calendars(RencalBridge *bridge, const char *slugs_json);
+char *rencal_bridge_sync_force_deletes(RencalBridge *bridge, const char *slugs_json);
 char *rencal_bridge_save_groups(RencalBridge *bridge, const char *groups_json);
 char *rencal_bridge_set_time_format(RencalBridge *bridge, const char *time_format);
 char *rencal_bridge_set_first_day_of_week(RencalBridge *bridge, const char *day);
 char *rencal_bridge_set_default_view(RencalBridge *bridge, const char *view);
+char *rencal_bridge_set_auto_sync(RencalBridge *bridge, int enabled);
+char *rencal_bridge_set_show_week_numbers(RencalBridge *bridge, int enabled);
+char *rencal_bridge_set_default_reminder(RencalBridge *bridge, int minutes);
 char *rencal_bridge_create_local_calendar(
     RencalBridge *bridge,
     const char *name,
     const char *color);
+char *rencal_bridge_rename_calendar(
+    RencalBridge *bridge,
+    const char *slug,
+    const char *new_name);
+char *rencal_bridge_set_calendar_color(
+    RencalBridge *bridge,
+    const char *slug,
+    const char *color);
+char *rencal_bridge_delete_calendar(RencalBridge *bridge, const char *slug);
+char *rencal_bridge_set_default_calendar(RencalBridge *bridge, const char *slug);
+char *rencal_bridge_delete_account(
+    RencalBridge *bridge,
+    const char *provider,
+    const char *account);
+char *rencal_bridge_connect_provider(RencalBridge *bridge, const char *input_json);
 
 void rencal_bridge_invalidate_cache(RencalBridge *bridge, const char *calendar_slug);
 void rencal_bridge_free_string(char *ptr);

@@ -310,6 +310,45 @@ ApplicationWindow {
                     }
                 }
 
+                // Mass-delete confirmation banner (>=10 outgoing deletions paused for safety)
+                Rectangle {
+                    visible: backend.pendingMassDeletes.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    color: Qt.alpha(theme.colors.yellow || theme.accent, 0.18)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Sync paused: large number of deletions pending confirmation.")
+                            font.pixelSize: 12
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        RenButton {
+                            text: qsTr("Confirm deletes")
+                            variant: "destructive"
+                            fontSize: 11
+                            uppercase: true
+                            onClicked: backend.confirmMassDeleteSync()
+                        }
+
+                        RenButton {
+                            text: qsTr("Dismiss")
+                            variant: "ghost"
+                            fontSize: 11
+                            uppercase: true
+                            onClicked: backend.dismissMassDeleteSync()
+                        }
+                    }
+                }
+
                 StackLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true

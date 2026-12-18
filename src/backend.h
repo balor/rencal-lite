@@ -38,9 +38,18 @@ class Backend : public QObject {
     Q_PROPERTY(QString timeFormat READ timeFormat NOTIFY settingsChanged)
     Q_PROPERTY(QString firstDayOfWeek READ firstDayOfWeek NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultView READ defaultView NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultCalendarSlug READ defaultCalendarSlug NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoSyncEnabled READ autoSyncEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool showWeekNumbers READ showWeekNumbers NOTIFY settingsChanged)
+    Q_PROPERTY(int defaultReminderMinutes READ defaultReminderMinutes NOTIFY settingsChanged)
     Q_PROPERTY(QString calendarDir READ calendarDir NOTIFY settingsChanged)
     Q_PROPERTY(QString viewerTzid READ viewerTzid NOTIFY settingsChanged)
     Q_PROPERTY(QStringList weekdayLabels READ weekdayLabels NOTIFY settingsChanged)
+    Q_PROPERTY(QStringList availableProviders READ availableProviders NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList pendingMassDeletes READ pendingMassDeletes NOTIFY syncingChanged)
+    Q_PROPERTY(bool connectingAccount READ connectingAccount NOTIFY connectStateChanged)
+    Q_PROPERTY(QString connectMessage READ connectMessage NOTIFY connectStateChanged)
+    Q_PROPERTY(QVariantList connectFields READ connectFields NOTIFY connectStateChanged)
 
     Q_PROPERTY(QStringList groups READ groups NOTIFY calendarsChanged)
     Q_PROPERTY(QString activeGroup READ activeGroup WRITE setActiveGroup NOTIFY calendarsChanged)
@@ -84,9 +93,18 @@ public:
     QString timeFormat() const { return m_timeFormat; }
     QString firstDayOfWeek() const { return m_firstDayOfWeek; }
     QString defaultView() const { return m_defaultView; }
+    QString defaultCalendarSlug() const { return m_defaultCalendar; }
+    bool autoSyncEnabled() const { return m_autoSyncEnabled; }
+    bool showWeekNumbers() const { return m_showWeekNumbers; }
+    int defaultReminderMinutes() const { return m_defaultReminderMinutes; }
     QString calendarDir() const { return m_calendarDir; }
     QString viewerTzid() const { return m_viewerTzid; }
     QStringList weekdayLabels() const;
+    QStringList availableProviders() const { return m_providers; }
+    QVariantList pendingMassDeletes() const { return m_pendingMassDeletes; }
+    bool connectingAccount() const { return m_connectingAccount; }
+    QString connectMessage() const { return m_connectMessage; }
+    QVariantList connectFields() const { return m_connectFields; }
 
     QStringList groups() const;
     QString activeGroup() const { return m_activeGroup; }
@@ -141,14 +159,28 @@ public:
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void clearSearch();
     Q_INVOKABLE void syncNow();
+    Q_INVOKABLE void confirmMassDeleteSync();
+    Q_INVOKABLE void dismissMassDeleteSync();
 
     Q_INVOKABLE void setActiveGroup(const QString &group);
     Q_INVOKABLE void toggleCalendarVisible(const QString &slug, bool enabled);
     Q_INVOKABLE void createGroup(const QString &name);
+    Q_INVOKABLE void renameGroup(const QString &oldName, const QString &newName);
+    Q_INVOKABLE void deleteGroup(const QString &name);
     Q_INVOKABLE void createLocalCalendar(const QString &name, const QString &color);
+    Q_INVOKABLE void renameCalendar(const QString &slug, const QString &newName);
+    Q_INVOKABLE void setCalendarColor(const QString &slug, const QString &color);
+    Q_INVOKABLE void deleteCalendar(const QString &slug);
+    Q_INVOKABLE void setDefaultCalendar(const QString &slug);
+    Q_INVOKABLE void deleteAccount(const QString &provider, const QString &account);
+    Q_INVOKABLE void connectAccount(const QString &provider, bool hosted, const QVariantMap &credentials);
+    Q_INVOKABLE void clearConnectState();
     Q_INVOKABLE void setTimeFormat(const QString &fmt);
     Q_INVOKABLE void setFirstDayOfWeek(const QString &day);
     Q_INVOKABLE void setDefaultView(const QString &view);
+    Q_INVOKABLE void setAutoSyncEnabled(bool enabled);
+    Q_INVOKABLE void setShowWeekNumbers(bool enabled);
+    Q_INVOKABLE void setDefaultReminderMinutes(int minutes);
     Q_INVOKABLE void openExternalUrl(const QString &url);
 
     // Used by unit tests to wait for pending worker jobs cleanly.
@@ -169,6 +201,7 @@ signals:
     void calendarsChanged();
     void settingsChanged();
     void eventSaved();
+    void connectStateChanged();
 
 private:
     void loadSnapshotAndEvents();
@@ -181,8 +214,9 @@ private:
     bool hasRemoteCalendars() const;
     bool isRemoteCalendar(const QString &slug) const;
     void scheduleAutoSyncForSlugs(const QStringList &slugs);
-    void startSync(const QStringList &slugs);
+    void startSync(const QStringList &slugs, bool forceDeletes = false);
     void flushPendingSync();
+    void saveGroupsToDisk();
     bool weekStartsMonday() const { return m_firstDayOfWeek != QStringLiteral("sunday"); }
     void setError(const QString &msg);
     void persistEventChange(const EventItem &ev);
@@ -208,10 +242,17 @@ private:
     bool m_loading = false;
     bool m_initialLoading = true;
     bool m_autoSyncEnabled = true;
+    bool m_showWeekNumbers = false;
+    int m_defaultReminderMinutes = 10;
     bool m_initialSyncTriggered = false;
     bool m_syncing = false;
     QString m_syncStatusText = QStringLiteral("Up-to-date");
     QString m_errorMessage;
+    QVariantList m_pendingMassDeletes;
+    bool m_connectingAccount = false;
+    QString m_connectMessage;
+    QVariantList m_connectFields;
+    QStringList m_providers;
     quint64 m_loadGeneration = 0;
 
     QString m_timeFormat = QStringLiteral("24h");

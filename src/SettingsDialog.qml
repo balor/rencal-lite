@@ -17,12 +17,32 @@ Popup {
     Material.roundedScale: Material.NotRounded
 
     property int tabIndex: 2
+    property string editingCalSlug: ""
+    property string editingCalName: ""
+    property string editingCalColor: ""
+    property string selectedProvider: "google"
+    property bool useCustomGoogleOAuth: false
+    property var dynamicCredValues: ({})
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
     readonly property color surfaceBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.03))
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
     readonly property color activeNavBg: Qt.alpha(theme.foreground, 0.10)
+    readonly property var colorSwatches: [
+        "#7986cb", "#33b679", "#8e24aa", "#e67c73",
+        "#f6bf26", "#f4511e", "#039be5", "#0b8043",
+        "#d81b60", "#616161"
+    ]
+    readonly property var defaultReminderOptions: [
+        { label: qsTr("Off"), mins: -1 },
+        { label: qsTr("0m"), mins: 0 },
+        { label: qsTr("5m"), mins: 5 },
+        { label: qsTr("10m"), mins: 10 },
+        { label: qsTr("15m"), mins: 15 },
+        { label: qsTr("30m"), mins: 30 },
+        { label: qsTr("1h"), mins: 60 }
+    ]
 
     background: Rectangle {
         color: theme.background
@@ -35,15 +55,33 @@ Popup {
         color: Qt.rgba(0, 0, 0, 0.5)
     }
 
+    function startConnect() {
+        const creds = {}
+        let hosted = true
+        if (selectedProvider === "google" && useCustomGoogleOAuth) {
+            hosted = false
+            const cid = customClientIdField.text.trim()
+            const csec = customClientSecretField.text.trim()
+            if (cid === "" || csec === "")
+                return
+            creds["client_id"] = cid
+            creds["client_secret"] = csec
+        } else if (backend.connectFields.length > 0) {
+            for (const k in dynamicCredValues)
+                creds[k] = dynamicCredValues[k]
+        }
+        backend.connectAccount(selectedProvider, hosted, creds)
+    }
+
     contentItem: Item {
-        implicitWidth: 680
-        implicitHeight: 500
+        implicitWidth: 720
+        implicitHeight: 540
 
         RowLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Left navigation column (matches renCal SettingsWindow)
+            // Left navigation column (General -> Accounts -> Calendars)
             Rectangle {
                 Layout.preferredWidth: 168
                 Layout.fillHeight: true
@@ -126,17 +164,17 @@ Popup {
                 Layout.fillHeight: true
                 currentIndex: dlg.tabIndex
 
-                // Tab 0: Calendars (Groups column + Account-grouped calendars list)
+                // Tab 0: Calendars
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 16
-                        spacing: 12
+                        spacing: 10
 
-                        // Group bar: compact uniform 32px row
+                        // Group selector + Rename / Delete / Add
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 6
 
                             Label {
                                 text: qsTr("Group")
@@ -147,7 +185,7 @@ Popup {
 
                             ComboBox {
                                 id: groupCombo
-                                Layout.preferredWidth: 132
+                                Layout.preferredWidth: 120
                                 Layout.preferredHeight: 32
                                 font.pixelSize: 13
                                 model: backend.groups
@@ -163,6 +201,15 @@ Popup {
                                     if (idx >= 0 && idx < backend.groups.length)
                                         backend.setActiveGroup(backend.groups[idx])
                                 }
+                            }
+
+                            RenButton {
+                                visible: backend.activeGroup !== "default"
+                                text: qsTr("Delete")
+                                variant: "ghost"
+                                fontSize: 11
+                                uppercase: true
+                                onClicked: backend.deleteGroup(backend.activeGroup)
                             }
 
                             RenInput {
@@ -195,7 +242,7 @@ Popup {
                             color: dlg.borderColor
                         }
 
-                        // Calendars grouped by Provider · Account with colored RenCheckBox
+                        // Calendars grouped by Provider · Account with inline Edit / Default / Delete
                         ListView {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -214,8 +261,10 @@ Popup {
                                 required property bool calVisible
                                 required property bool readOnly
 
+                                readonly property bool isDefault: !isHeader && backend.defaultCalendarSlug === slug
+
                                 width: ListView.view.width
-                                height: isHeader ? 28 : 30
+                                height: isHeader ? 28 : 32
 
                                 RowLayout {
                                     visible: calRow.isHeader
@@ -244,8 +293,8 @@ Popup {
                                     visible: !calRow.isHeader
                                     anchors.fill: parent
                                     anchors.leftMargin: 2
-                                    anchors.rightMargin: 8
-                                    spacing: 8
+                                    anchors.rightMargin: 4
+                                    spacing: 6
 
                                     RenCheckBox {
                                         checked: calRow.calVisible
@@ -273,6 +322,29 @@ Popup {
                                         font.pixelSize: 10
                                         color: dlg.mutedColor
                                     }
+
+                                    RenButton {
+                                        visible: !calRow.readOnly
+                                        text: calRow.isDefault ? qsTr("Default") : qsTr("Set default")
+                                        fontSize: 10
+                                        uppercase: true
+                                        variant: calRow.isDefault ? "active" : "ghost"
+                                        onClicked: backend.setDefaultCalendar(calRow.slug)
+                                    }
+
+                                    RenButton {
+                                        text: qsTr("Edit")
+                                        fontSize: 10
+                                        uppercase: true
+                                        variant: "ghost"
+                                        onClicked: {
+                                            dlg.editingCalSlug = calRow.slug
+                                            dlg.editingCalName = calRow.title
+                                            dlg.editingCalColor = calRow.calColor || "#7986cb"
+                                            editCalNameField.text = calRow.title
+                                            editCalPopup.open()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -283,7 +355,6 @@ Popup {
                             color: dlg.borderColor
                         }
 
-                        // Create local calendar bar: compact uniform 32px row
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
@@ -314,12 +385,20 @@ Popup {
                     }
                 }
 
-                // Tab 1: Accounts
+                // Tab 1: Accounts (Connected accounts + Connect new account w/ Custom Google OAuth)
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 16
                         spacing: 12
+
+                        Label {
+                            text: qsTr("Connected accounts")
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            font.capitalization: Font.AllUppercase
+                            color: dlg.mutedColor
+                        }
 
                         ListView {
                             Layout.fillWidth: true
@@ -340,7 +419,7 @@ Popup {
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
+                                    anchors.rightMargin: 10
                                     spacing: 10
 
                                     ColumnLayout {
@@ -361,16 +440,143 @@ Popup {
                                             color: dlg.mutedColor
                                         }
                                     }
+
+                                    RenButton {
+                                        text: qsTr("Remove")
+                                        fontSize: 11
+                                        uppercase: true
+                                        variant: "ghost"
+                                        onClicked: backend.deleteAccount(modelData.provider, modelData.account)
+                                    }
                                 }
                             }
                         }
 
-                        Label {
+                        Rectangle {
                             Layout.fillWidth: true
-                            text: qsTr("Uses your existing caldir provider configuration and sessions.")
+                            Layout.preferredHeight: 1
+                            color: dlg.borderColor
+                        }
+
+                        Label {
+                            text: qsTr("Connect account")
                             font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            font.capitalization: Font.AllUppercase
                             color: dlg.mutedColor
-                            wrapMode: Text.Wrap
+                        }
+
+                        // Provider selector buttons
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.availableProviders.length > 0
+                                    ? backend.availableProviders
+                                    : ["google", "outlook", "icloud", "caldav", "webcal"]
+                                delegate: RenButton {
+                                    required property string modelData
+                                    text: modelData
+                                    uppercase: true
+                                    fontSize: 11
+                                    variant: dlg.selectedProvider === modelData ? "active" : "secondary"
+                                    onClicked: {
+                                        dlg.selectedProvider = modelData
+                                        dlg.dynamicCredValues = ({})
+                                        backend.clearConnectState()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Unobtrusive self-hosted Google OAuth option (bypasses caldir.org)
+                        ColumnLayout {
+                            visible: dlg.selectedProvider === "google"
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            RenCheckBox {
+                                id: customOAuthCheck
+                                text: qsTr("Use custom OAuth credentials")
+                                checked: dlg.useCustomGoogleOAuth
+                                onToggled: dlg.useCustomGoogleOAuth = checked
+                            }
+
+                            ColumnLayout {
+                                visible: dlg.useCustomGoogleOAuth
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Use your own Google Cloud Desktop OAuth credentials to authenticate directly via localhost without caldir.org.")
+                                    font.pixelSize: 11
+                                    color: dlg.mutedColor
+                                    wrapMode: Text.Wrap
+                                }
+
+                                RenInput {
+                                    id: customClientIdField
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Google OAuth Client ID")
+                                }
+
+                                RenInput {
+                                    id: customClientSecretField
+                                    Layout.fillWidth: true
+                                    echoMode: TextInput.Password
+                                    placeholderText: qsTr("Google OAuth Client Secret")
+                                }
+                            }
+                        }
+
+                        // Dynamic credential fields (for iCloud / CalDAV / Webcal)
+                        ColumnLayout {
+                            visible: backend.connectFields.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.connectFields
+                                delegate: RenInput {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    placeholderText: modelData.label
+                                    echoMode: modelData.secret ? TextInput.Password : TextInput.Normal
+                                    onTextEdited: {
+                                        const next = Object.assign({}, dlg.dynamicCredValues)
+                                        next[modelData.id] = text
+                                        dlg.dynamicCredValues = next
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: backend.connectMessage !== ""
+                                    ? backend.connectMessage
+                                    : qsTr("Uses your existing caldir provider configuration and sessions.")
+                                font.pixelSize: 11
+                                color: dlg.mutedColor
+                                wrapMode: Text.Wrap
+                            }
+
+                            RenButton {
+                                text: backend.connectingAccount ? qsTr("Connecting...") : qsTr("Connect")
+                                variant: "primary"
+                                uppercase: true
+                                enabled: !backend.connectingAccount
+                                    && (dlg.selectedProvider !== "google"
+                                        || !dlg.useCustomGoogleOAuth
+                                        || (customClientIdField.text.trim() !== "" && customClientSecretField.text.trim() !== ""))
+                                onClicked: dlg.startConnect()
+                            }
                         }
                     }
                 }
@@ -380,7 +586,7 @@ Popup {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 16
-                        spacing: 14
+                        spacing: 12
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -465,6 +671,48 @@ Popup {
                                 uppercase: true
                                 onClicked: backend.setDefaultView("day")
                             }
+
+                            RenButton {
+                                text: qsTr("Year")
+                                variant: backend.defaultView === "year" ? "active" : "secondary"
+                                uppercase: true
+                                onClicked: backend.setDefaultView("year")
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Default reminder")
+                                font.pixelSize: 13
+                                color: theme.foreground
+                            }
+
+                            Repeater {
+                                model: dlg.defaultReminderOptions
+                                delegate: RenButton {
+                                    required property var modelData
+                                    text: modelData.label
+                                    fontSize: 11
+                                    variant: backend.defaultReminderMinutes === modelData.mins ? "active" : "secondary"
+                                    onClicked: backend.setDefaultReminderMinutes(modelData.mins)
+                                }
+                            }
+                        }
+
+                        RenCheckBox {
+                            text: qsTr("Auto-sync remote calendars")
+                            checked: backend.autoSyncEnabled
+                            onToggled: backend.setAutoSyncEnabled(checked)
+                        }
+
+                        RenCheckBox {
+                            text: qsTr("Show week numbers")
+                            checked: backend.showWeekNumbers
+                            onToggled: backend.setShowWeekNumbers(checked)
                         }
 
                         Rectangle {
@@ -489,6 +737,106 @@ Popup {
                         }
 
                         Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+        }
+    }
+
+    // Calendar rename / color / delete sub-popup
+    Popup {
+        id: editCalPopup
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 16
+        Material.roundedScale: Material.NotRounded
+
+        background: Rectangle {
+            color: theme.background
+            border.color: dlg.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.5)
+        }
+
+        contentItem: ColumnLayout {
+            implicitWidth: 320
+            spacing: 10
+
+            Label {
+                text: qsTr("Edit calendar")
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                font.capitalization: Font.AllUppercase
+                color: theme.foreground
+            }
+
+            RenInput {
+                id: editCalNameField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Calendar name")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: dlg.colorSwatches
+                    delegate: Rectangle {
+                        required property string modelData
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        radius: 0
+                        color: modelData
+                        border.width: dlg.editingCalColor.toLowerCase() === modelData.toLowerCase() ? 2 : 0
+                        border.color: theme.foreground
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: dlg.editingCalColor = modelData
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                RenButton {
+                    text: qsTr("Delete")
+                    variant: "destructive"
+                    uppercase: true
+                    onClicked: {
+                        backend.deleteCalendar(dlg.editingCalSlug)
+                        editCalPopup.close()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    text: qsTr("Cancel")
+                    variant: "ghost"
+                    uppercase: true
+                    onClicked: editCalPopup.close()
+                }
+
+                RenButton {
+                    text: qsTr("Save")
+                    variant: "primary"
+                    uppercase: true
+                    onClicked: {
+                        if (editCalNameField.text.trim() !== "" && editCalNameField.text.trim() !== dlg.editingCalName)
+                            backend.renameCalendar(dlg.editingCalSlug, editCalNameField.text.trim())
+                        if (dlg.editingCalColor !== "")
+                            backend.setCalendarColor(dlg.editingCalSlug, dlg.editingCalColor)
+                        editCalPopup.close()
                     }
                 }
             }

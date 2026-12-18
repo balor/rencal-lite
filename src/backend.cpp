@@ -395,7 +395,14 @@ void Backend::loadSnapshotAndEvents() {
             m_firstDayOfWeek = data.value("first_day_of_week").toString(QStringLiteral("monday"));
             m_defaultView = data.value("default_view").toString(QStringLiteral("week"));
             m_autoSyncEnabled = data.value("auto_sync_enabled").toBool(true);
+            m_showWeekNumbers = data.value("show_week_numbers").toBool(false);
+            m_defaultReminderMinutes = data.value("default_reminder_minutes").toInt(10);
+            m_reminders.setDefaultReminderMinutes(m_defaultReminderMinutes);
             m_viewerTzid = data.value("viewer_tzid").toString();
+
+            m_providers.clear();
+            for (const auto &v : data.value("providers").toArray())
+                m_providers.append(v.toString());
 
             if (!m_initialViewApplied) {
                 m_initialViewApplied = true;
@@ -1210,7 +1217,7 @@ void Backend::syncNow() {
     startSync({});
 }
 
-void Backend::startSync(const QStringList &slugs) {
+void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
     if (!m_bridge || m_syncing)
         return;
     m_syncing = true;
@@ -1223,11 +1230,15 @@ void Backend::startSync(const QStringList &slugs) {
         ? QByteArray()
         : QJsonDocument(QJsonArray::fromStringList(slugs)).toJson(QJsonDocument::Compact);
 
-    m_syncPool.start(new FnTask([self, bridge, slugsBytes] {
+    m_syncPool.start(new FnTask([self, bridge, slugsBytes, forceDeletes] {
         QString err;
-        char *raw = slugsBytes.isEmpty()
-            ? rencal_bridge_sync(bridge.get())
-            : rencal_bridge_sync_calendars(bridge.get(), slugsBytes.constData());
+        char *raw = nullptr;
+        if (forceDeletes && !slugsBytes.isEmpty())
+            raw = rencal_bridge_sync_force_deletes(bridge.get(), slugsBytes.constData());
+        else if (slugsBytes.isEmpty())
+            raw = rencal_bridge_sync(bridge.get());
+        else
+            raw = rencal_bridge_sync_calendars(bridge.get(), slugsBytes.constData());
         const QJsonObject env = parseBridgeJson(raw, &err);
         if (!self)
             return;
@@ -1242,6 +1253,14 @@ void Backend::startSync(const QStringList &slugs) {
                 const QJsonObject data = env.value("data").toObject();
                 const QJsonArray failures = data.value("failures").toArray();
                 const int changedCalendars = data.value("changed_calendars").toInt(0);
+                self->m_pendingMassDeletes.clear();
+                for (const auto &v : data.value("pending_mass_deletes").toArray()) {
+                    const auto o = v.toObject();
+                    self->m_pendingMassDeletes.append(QVariantMap{
+                        {"calendarSlug", o.value("calendar_slug").toString()},
+                        {"deleteCount", o.value("delete_count").toInt()},
+                    });
+                }
                 if (failures.isEmpty()) {
                     self->m_syncStatusText = tr("Up-to-date");
                     self->setError({});
@@ -1256,6 +1275,24 @@ void Backend::startSync(const QStringList &slugs) {
             self->flushPendingSync();
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::confirmMassDeleteSync() {
+    if (m_pendingMassDeletes.isEmpty())
+        return;
+    QStringList slugs;
+    for (const QVariant &v : m_pendingMassDeletes)
+        slugs.append(v.toMap().value("calendarSlug").toString());
+    m_pendingMassDeletes.clear();
+    emit syncingChanged();
+    startSync(slugs, true);
+}
+
+void Backend::dismissMassDeleteSync() {
+    if (m_pendingMassDeletes.isEmpty())
+        return;
+    m_pendingMassDeletes.clear();
+    emit syncingChanged();
 }
 
 void Backend::setActiveGroup(const QString &group) {
@@ -1306,6 +1343,24 @@ void Backend::toggleCalendarVisible(const QString &slug, bool enabled) {
     }));
 }
 
+void Backend::saveGroupsToDisk() {
+    if (!m_bridge)
+        return;
+    QJsonObject groupsObj;
+    for (auto it = m_groups.constBegin(); it != m_groups.constEnd(); ++it)
+        groupsObj.insert(it.key(), QJsonArray::fromStringList(it.value()));
+    const QByteArray payload = QJsonDocument(groupsObj).toJson(QJsonDocument::Compact);
+
+    m_pool.start(new FnTask([this, payload] {
+        QString err;
+        parseBridgeJson(rencal_bridge_save_groups(m_bridge.get(), payload.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadEventsForCurrentRange();
+        }, Qt::QueuedConnection);
+    }));
+}
+
 void Backend::createGroup(const QString &name) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty() || m_groups.contains(trimmed))
@@ -1315,21 +1370,39 @@ void Backend::createGroup(const QString &name) {
         all.append(c.slug);
     m_groups.insert(trimmed, all);
     m_activeGroup = trimmed;
-
-    QJsonObject groupsObj;
-    for (auto it = m_groups.constBegin(); it != m_groups.constEnd(); ++it)
-        groupsObj.insert(it.key(), QJsonArray::fromStringList(it.value()));
-    const QByteArray payload = QJsonDocument(groupsObj).toJson(QJsonDocument::Compact);
-
     emit calendarsChanged();
-    m_pool.start(new FnTask([this, payload] {
-        QString err;
-        parseBridgeJson(rencal_bridge_save_groups(m_bridge.get(), payload.constData()), &err);
-        QMetaObject::invokeMethod(this, [this, err] {
-            if (!err.isEmpty()) setError(err);
-            loadEventsForCurrentRange();
-        }, Qt::QueuedConnection);
-    }));
+    saveGroupsToDisk();
+}
+
+void Backend::renameGroup(const QString &oldName, const QString &newName) {
+    const QString trimmed = newName.trimmed();
+    if (oldName == QStringLiteral("default") || trimmed.isEmpty()
+        || trimmed == QStringLiteral("default") || !m_groups.contains(oldName)
+        || m_groups.contains(trimmed))
+        return;
+    const QStringList slugs = m_groups.take(oldName);
+    m_groups.insert(trimmed, slugs);
+    if (m_activeGroup == oldName)
+        m_activeGroup = trimmed;
+    emit calendarsChanged();
+    saveGroupsToDisk();
+}
+
+void Backend::deleteGroup(const QString &name) {
+    if (name == QStringLiteral("default") || !m_groups.contains(name))
+        return;
+    m_groups.remove(name);
+    if (m_activeGroup == name)
+        m_activeGroup = QStringLiteral("default");
+    const QSet<QString> visSet = [&] {
+        const QStringList v = visibleSlugs();
+        return QSet<QString>(v.begin(), v.end());
+    }();
+    for (CalendarInfo &c : m_calendars)
+        c.visible = visSet.contains(c.slug);
+    m_calendarListModel.rebuild(m_calendars);
+    emit calendarsChanged();
+    saveGroupsToDisk();
 }
 
 void Backend::createLocalCalendar(const QString &name, const QString &color) {
@@ -1347,11 +1420,201 @@ void Backend::createLocalCalendar(const QString &name, const QString &color) {
                 setError(err);
                 return;
             }
-            // Don't fire desktop notifications during automated tests / offscreen runs.
-    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen"))
-        m_reminders.setEnabled(false);
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
 
-    loadSnapshotAndEvents();
+void Backend::renameCalendar(const QString &slug, const QString &newName) {
+    if (!m_bridge || slug.isEmpty() || newName.trimmed().isEmpty())
+        return;
+    const QByteArray slugBytes = slug.toUtf8();
+    const QByteArray nameBytes = newName.trimmed().toUtf8();
+    m_pool.start(new FnTask([this, slugBytes, nameBytes] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_rename_calendar(m_bridge.get(), slugBytes.constData(), nameBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setCalendarColor(const QString &slug, const QString &color) {
+    if (!m_bridge || slug.isEmpty() || color.trimmed().isEmpty())
+        return;
+    const QByteArray slugBytes = slug.toUtf8();
+    const QByteArray colorBytes = color.trimmed().toUtf8();
+    m_pool.start(new FnTask([this, slugBytes, colorBytes] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_set_calendar_color(m_bridge.get(), slugBytes.constData(), colorBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::deleteCalendar(const QString &slug) {
+    if (!m_bridge || slug.isEmpty())
+        return;
+    const QByteArray slugBytes = slug.toUtf8();
+    m_pool.start(new FnTask([this, slugBytes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_delete_calendar(m_bridge.get(), slugBytes.constData()), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setDefaultCalendar(const QString &slug) {
+    if (!m_bridge || slug == m_defaultCalendar)
+        return;
+    m_defaultCalendar = slug;
+    emit settingsChanged();
+    emit calendarsChanged();
+    const QByteArray slugBytes = slug.toUtf8();
+    m_pool.start(new FnTask([this, slugBytes] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_set_default_calendar(m_bridge.get(), slugBytes.isEmpty() ? nullptr : slugBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::deleteAccount(const QString &provider, const QString &account) {
+    if (!m_bridge || provider.isEmpty() || account.isEmpty())
+        return;
+    const QByteArray provBytes = provider.toUtf8();
+    const QByteArray accBytes = account.toUtf8();
+    m_pool.start(new FnTask([this, provBytes, accBytes] {
+        QString err;
+        parseBridgeJson(
+            rencal_bridge_delete_account(m_bridge.get(), provBytes.constData(), accBytes.constData()),
+            &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+            loadSnapshotAndEvents();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::connectAccount(const QString &provider, bool hosted, const QVariantMap &credentials) {
+    if (!m_bridge || provider.isEmpty() || m_connectingAccount)
+        return;
+    m_connectingAccount = true;
+    m_connectMessage = tr("Connecting...");
+    m_connectFields.clear();
+    emit connectStateChanged();
+
+    QJsonObject credsObj;
+    for (auto it = credentials.constBegin(); it != credentials.constEnd(); ++it)
+        credsObj.insert(it.key(), it.value().toString());
+    QJsonObject payload;
+    payload["provider"] = provider;
+    payload["hosted"] = hosted;
+    payload["credentials"] = credsObj;
+    const QByteArray payloadBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+
+    const QPointer<Backend> self(this);
+    const auto bridge = m_bridge;
+    m_syncPool.start(new FnTask([self, bridge, payloadBytes] {
+        QString err;
+        const QJsonObject env = parseBridgeJson(
+            rencal_bridge_connect_provider(bridge.get(), payloadBytes.constData()),
+            &err);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(self, [self, env, err] {
+            if (!self)
+                return;
+            self->m_connectingAccount = false;
+            if (!err.isEmpty()) {
+                self->m_connectMessage = err;
+                emit self->connectStateChanged();
+                return;
+            }
+            const QJsonObject data = env.value("data").toObject();
+            const QString status = data.value("status").toString();
+            if (status == QStringLiteral("needs_credentials")) {
+                self->m_connectFields.clear();
+                for (const auto &v : data.value("fields").toArray()) {
+                    const auto fo = v.toObject();
+                    self->m_connectFields.append(QVariantMap{
+                        {"id", fo.value("id").toString()},
+                        {"label", fo.value("label").toString()},
+                        {"secret", fo.value("secret").toBool()},
+                    });
+                }
+                self->m_connectMessage = tr("Enter credentials to continue.");
+                emit self->connectStateChanged();
+                return;
+            }
+            const int added = data.value("added_calendars").toInt();
+            self->m_connectFields.clear();
+            self->m_connectMessage = tr("Connected (%1 calendars added).").arg(added);
+            emit self->connectStateChanged();
+            self->loadSnapshotAndEvents();
+            if (added > 0)
+                self->syncNow();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::clearConnectState() {
+    m_connectMessage.clear();
+    m_connectFields.clear();
+    emit connectStateChanged();
+}
+
+void Backend::setAutoSyncEnabled(bool enabled) {
+    if (!m_bridge || enabled == m_autoSyncEnabled)
+        return;
+    m_autoSyncEnabled = enabled;
+    emit settingsChanged();
+    m_pool.start(new FnTask([this, enabled] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_auto_sync(m_bridge.get(), enabled ? 1 : 0), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setShowWeekNumbers(bool enabled) {
+    if (!m_bridge || enabled == m_showWeekNumbers)
+        return;
+    m_showWeekNumbers = enabled;
+    emit settingsChanged();
+    m_pool.start(new FnTask([this, enabled] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_show_week_numbers(m_bridge.get(), enabled ? 1 : 0), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void Backend::setDefaultReminderMinutes(int minutes) {
+    if (!m_bridge || minutes == m_defaultReminderMinutes)
+        return;
+    m_defaultReminderMinutes = minutes;
+    m_reminders.setDefaultReminderMinutes(minutes);
+    emit settingsChanged();
+    m_pool.start(new FnTask([this, minutes] {
+        QString err;
+        parseBridgeJson(rencal_bridge_set_default_reminder(m_bridge.get(), minutes), &err);
+        QMetaObject::invokeMethod(this, [this, err] {
+            if (!err.isEmpty()) setError(err);
         }, Qt::QueuedConnection);
     }));
 }

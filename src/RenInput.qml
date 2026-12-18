@@ -4,6 +4,7 @@ FocusScope {
     id: field
 
     property alias text: input.text
+    property alias echoMode: input.echoMode
     property string placeholderText: ""
     property bool readOnly: false
     property int fontSize: 13

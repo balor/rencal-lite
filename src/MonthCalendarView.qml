@@ -380,6 +380,22 @@ Item {
                                             }
                                         }
                                         Item { Layout.fillWidth: true }
+
+                                        Label {
+                                            visible: backend.showWeekNumbers && cell.index === 0
+                                            text: {
+                                                const parts = cell.dateKey.split("-")
+                                                if (parts.length !== 3) return ""
+                                                const d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)))
+                                                const dayNum = d.getUTCDay() || 7
+                                                d.setUTCDate(d.getUTCDate() + 4 - dayNum)
+                                                const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1))
+                                                const weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7)
+                                                return "W" + weekNo
+                                            }
+                                            font.pixelSize: 10
+                                            color: Qt.alpha(theme.foreground, 0.35)
+                                        }
                                     }
 
                                     Repeater {
