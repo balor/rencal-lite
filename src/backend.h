@@ -14,6 +14,7 @@
 
 #include "cal_models.h"
 #include "cal_types.h"
+#include "reminders.h"
 #include "rencal_bridge.h"
 
 class Backend : public QObject {
@@ -117,6 +118,7 @@ public:
     Q_INVOKABLE QString formatMinutes(int minutes) const;
 
     Q_INVOKABLE void createEvent(const QVariantMap &input);
+    Q_INVOKABLE void duplicateEvent(const QString &eventKey);
     Q_INVOKABLE void updateEvent(const QVariantMap &input);
     Q_INVOKABLE void rescheduleEvent(
         const QString &eventKey,
@@ -232,4 +234,5 @@ private:
     WeekModel m_weekModel;
     CalendarListModel m_calendarListModel;
     SearchModel m_searchModel;
+    ReminderScheduler m_reminders;
 };

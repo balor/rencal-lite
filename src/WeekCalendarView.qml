@@ -6,6 +6,7 @@ Item {
     id: root
 
     signal eventClicked(string eventKey)
+    signal eventContextMenuRequested(string eventKey, real sceneX, real sceneY)
     signal slotDoubleClicked(string dateKey, int startMinutes)
     signal createRangeSelected(string dateKey, int startMinutes, int endMinutes)
 
@@ -419,7 +420,15 @@ Item {
 
                                                 MouseArea {
                                                     anchors.fill: parent
-                                                    onClicked: root.eventClicked(adBar.modelData.key)
+                                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                                    onClicked: function(mouse) {
+                                                        if (mouse.button === Qt.RightButton) {
+                                                            const pt = adBar.mapToItem(null, mouse.x, mouse.y)
+                                                            root.eventContextMenuRequested(adBar.modelData.key, pt.x, pt.y)
+                                                        } else {
+                                                            root.eventClicked(adBar.modelData.key)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -712,7 +721,7 @@ Item {
                                             id: blockMouse
                                             anchors.fill: parent
                                             hoverEnabled: true
-                                            acceptedButtons: Qt.LeftButton
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             preventStealing: true
 
                                             property real pressX: 0
@@ -737,6 +746,13 @@ Item {
 
                                             onPressed: function(mouse) {
                                                 mouse.accepted = true
+                                                if (mouse.button === Qt.RightButton) {
+                                                    pendingMode = ""
+                                                    activated = false
+                                                    const pt = block.mapToItem(null, mouse.x, mouse.y)
+                                                    root.eventContextMenuRequested(block.modelData.key, pt.x, pt.y)
+                                                    return
+                                                }
                                                 pressX = mouse.x
                                                 pressY = mouse.y
                                                 activated = false
@@ -793,7 +809,9 @@ Item {
                                                 root.updateAutoScroll(ptInFlick.y)
                                             }
 
-                                            onReleased: {
+                                            onReleased: function(mouse) {
+                                                if (mouse.button === Qt.RightButton)
+                                                    return
                                                 if (!activated) {
                                                     pendingMode = ""
                                                     root.eventClicked(block.modelData.key)

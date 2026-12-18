@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "reminders.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -1028,6 +1029,41 @@ else:
         backend.deleteEventScoped("team", ev.value("id").toString(), ev.value("uid").toString(), "all");
         QTRY_COMPARE(backend.totalEventsLoaded(), 0);
         backend.waitForIdle();
+    }
+
+    void reminderSchedulerFiresOnceAndSkipsDeclined() {
+        ReminderScheduler scheduler;
+        QStringList fired;
+        scheduler.setNotifierForTest([&](const QString &title, const QString &body) {
+            fired << (title + "|" + body);
+        });
+        scheduler.setDefaultReminderMinutes(10);
+
+        const qint64 baseMs = 1'766'000'000'000LL;
+        EventItem normal;
+        normal.key = "work:ev1";
+        normal.summary = "Client Demo";
+        normal.startMs = baseMs + 10LL * 60 * 1000;
+        normal.startTimeLabel = "10:00";
+        normal.location = "Zoom";
+
+        EventItem declined;
+        declined.key = "work:ev2";
+        declined.summary = "Skipped Meeting";
+        declined.startMs = baseMs + 10LL * 60 * 1000;
+        declined.rsvp = "declined";
+
+        scheduler.setEvents({normal, declined});
+
+        // Before trigger time: nothing fires.
+        QCOMPARE(scheduler.checkAt(baseMs - 5 * 60 * 1000), 0);
+        // At trigger time (10 min before): fires once for normal, skips declined.
+        QCOMPARE(scheduler.checkAt(baseMs + 5 * 1000), 1);
+        QCOMPARE(fired.size(), 1);
+        QVERIFY(fired.first().contains("Client Demo"));
+        QVERIFY(fired.first().contains("In 10 min"));
+        // Re-checking in same window deduplicates (fires 0).
+        QCOMPARE(scheduler.checkAt(baseMs + 25 * 1000), 0);
     }
 };
 

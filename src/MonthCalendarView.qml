@@ -6,6 +6,7 @@ Item {
     id: root
 
     signal eventClicked(string eventKey)
+    signal eventContextMenuRequested(string eventKey, real sceneX, real sceneY)
     signal dayDoubleClicked(string dateKey)
     signal createDayRangeSelected(string startDateKey, string endDateKey)
     signal overflowClicked(string dateKey, var events)
@@ -455,7 +456,7 @@ Item {
                                                 id: evMouse
                                                 anchors.fill: parent
                                                 hoverEnabled: true
-                                                acceptedButtons: Qt.LeftButton
+                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                 preventStealing: true
                                                 cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
 
@@ -465,6 +466,12 @@ Item {
 
                                                 onPressed: function(mouse) {
                                                     mouse.accepted = true
+                                                    if (mouse.button === Qt.RightButton) {
+                                                        dragging = false
+                                                        const pt = evPill.mapToItem(null, mouse.x, mouse.y)
+                                                        root.eventContextMenuRequested(evPill.modelData.key, pt.x, pt.y)
+                                                        return
+                                                    }
                                                     pressX = mouse.x
                                                     pressY = mouse.y
                                                     dragging = false
@@ -490,7 +497,9 @@ Item {
                                                     root.updateAutoScroll(pt.y)
                                                 }
 
-                                                onReleased: {
+                                                onReleased: function(mouse) {
+                                                    if (mouse.button === Qt.RightButton)
+                                                        return
                                                     if (!dragging) {
                                                         backend.selectDate(cell.dateKey)
                                                         root.eventClicked(evPill.modelData.key)

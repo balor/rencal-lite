@@ -9,6 +9,7 @@ Rectangle {
 
     signal newEventRequested(string dateKey)
     signal eventClicked(string eventKey)
+    signal eventContextMenuRequested(string eventKey, real sceneX, real sceneY)
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
@@ -354,9 +355,15 @@ Rectangle {
                         HoverHandler { id: rowHover }
                         MouseArea {
                             anchors.fill: parent
-                            onClicked: {
-                                backend.selectDate(rowItem.dateKey)
-                                sidebar.eventClicked(rowItem.eventKey)
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    const pt = rowItem.mapToItem(null, mouse.x, mouse.y)
+                                    sidebar.eventContextMenuRequested(rowItem.eventKey, pt.x, pt.y)
+                                } else {
+                                    backend.selectDate(rowItem.dateKey)
+                                    sidebar.eventClicked(rowItem.eventKey)
+                                }
                             }
                         }
                     }

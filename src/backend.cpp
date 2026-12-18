@@ -129,6 +129,10 @@ Backend::Backend(
         return;
     }
 
+    // Don't fire desktop notifications during automated tests / offscreen runs.
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen"))
+        m_reminders.setEnabled(false);
+
     loadSnapshotAndEvents();
 }
 
@@ -642,6 +646,7 @@ void Backend::rebuildViews() {
     m_monthWeekModel.setFocusedMonth(m_visibleMonthDate.year(), m_visibleMonthDate.month());
     m_monthWeekModel.setEvents(m_events);
     m_weekModel.rebuild(m_activeDate, m_viewMode == DayView, weekStartsMonday(), m_events);
+    m_reminders.setEvents(m_events);
 }
 
 void Backend::updateFileWatcher() {
@@ -852,6 +857,35 @@ void Backend::createEvent(const QVariantMap &input) {
             scheduleAutoSyncForSlugs({calSlug});
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::duplicateEvent(const QString &eventKey) {
+    if (!m_eventByKey.contains(eventKey))
+        return;
+    const EventItem ev = m_eventByKey.value(eventKey);
+    if (ev.readOnly)
+        return;
+    QVariantList emails;
+    for (const QVariant &v : ev.attendees) {
+        const QString email = v.toMap().value("email").toString();
+        if (!email.isEmpty())
+            emails.append(email);
+    }
+    createEvent(QVariantMap{
+        {"calendarSlug", ev.calendarSlug},
+        {"summary", ev.summary},
+        {"description", ev.description},
+        {"location", ev.location},
+        {"url", ev.url},
+        {"isAllDay", ev.isAllDay},
+        {"startDate", ev.startDateStr},
+        {"endDate", ev.endDateStr},
+        {"startMinutes", ev.startMinutes},
+        {"endMinutes", ev.endMinutes},
+        {"tzid", ev.tzid},
+        {"attendees", emails},
+        {"reminders", ev.reminders},
+    });
 }
 
 void Backend::updateEvent(const QVariantMap &input) {
@@ -1313,7 +1347,11 @@ void Backend::createLocalCalendar(const QString &name, const QString &color) {
                 setError(err);
                 return;
             }
-            loadSnapshotAndEvents();
+            // Don't fire desktop notifications during automated tests / offscreen runs.
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen"))
+        m_reminders.setEnabled(false);
+
+    loadSnapshotAndEvents();
         }, Qt::QueuedConnection);
     }));
 }

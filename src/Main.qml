@@ -25,7 +25,7 @@ ApplicationWindow {
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
-    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened
+    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
 
     Shortcut { sequence: "Ctrl+B"; onActivated: backend.toggleSidebar() }
     Shortcut { sequence: "Ctrl+K"; onActivated: searchDialog.open() }
@@ -46,6 +46,8 @@ ApplicationWindow {
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.syncNow() }
     Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Delete"; enabled: !win.typing && backend.selectedEventKey !== ""; onActivated: win.deleteSelectedEvent() }
+    Shortcut { sequence: "Backspace"; enabled: !win.typing && backend.selectedEventKey !== ""; onActivated: win.deleteSelectedEvent() }
     Shortcut { sequence: "Q"; enabled: !win.typing && !help.opened; onActivated: Qt.quit() }
 
     function openEventByKey(key) {
@@ -53,6 +55,31 @@ ApplicationWindow {
         const ev = backend.selectedEvent
         if (ev && ev.key)
             eventDialog.openForView(ev)
+    }
+
+    function openEventContextMenu(key, sceneX, sceneY) {
+        backend.selectEvent(key)
+        const ev = backend.selectedEvent
+        if (!ev || !ev.key)
+            return
+        eventContextMenu.targetEvent = ev
+        const menuW = 200
+        const menuH = 210
+        eventContextMenu.x = Math.max(8, Math.min(win.width - menuW - 8, sceneX))
+        eventContextMenu.y = Math.max(8, Math.min(win.height - menuH - 8, sceneY))
+        eventContextMenu.open()
+    }
+
+    function deleteSelectedEvent() {
+        const ev = backend.selectedEvent
+        if (!ev || !ev.key || ev.readOnly)
+            return
+        if (ev.isRecurring) {
+            eventDialog.openForView(ev)
+            eventDialog.requestDelete()
+        } else {
+            backend.deleteEvent(ev.calendarSlug, ev.id)
+        }
     }
 
     Item {
@@ -73,6 +100,7 @@ ApplicationWindow {
                     eventDialog.openForCreate(dateKey, 9 * 60, false)
                 }
                 onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
+                onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
             }
 
             // Right main pane: symbolic 44px toolbar + calendar view
@@ -289,6 +317,7 @@ ApplicationWindow {
 
                     MonthCalendarView {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
+                        onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
                         onDayDoubleClicked: function(dateKey) {
                             eventDialog.openForCreate(dateKey, 9 * 60, false)
                         }
@@ -304,6 +333,7 @@ ApplicationWindow {
 
                     WeekCalendarView {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
+                        onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
                         onSlotDoubleClicked: function(dateKey, startMinutes) {
                             eventDialog.openForCreate(dateKey, startMinutes, false)
                         }
@@ -576,6 +606,142 @@ ApplicationWindow {
     }
 
     SettingsDialog { id: settingsDialog }
+
+    // Right-click event context menu
+    Popup {
+        id: eventContextMenu
+        objectName: "eventContextMenu"
+        parent: Overlay.overlay
+        width: 200
+        padding: 4
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Material.roundedScale: Material.NotRounded
+
+        property var targetEvent: ({})
+
+        background: Rectangle {
+            color: win.popoverBg
+            border.color: win.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            RenButton {
+                visible: !eventContextMenu.targetEvent.readOnly
+                Layout.fillWidth: true
+                text: qsTr("Edit")
+                variant: "ghost"
+                onClicked: {
+                    const ev = eventContextMenu.targetEvent
+                    eventContextMenu.close()
+                    eventDialog.openForEdit(ev)
+                }
+            }
+
+            RenButton {
+                visible: !eventContextMenu.targetEvent.readOnly
+                Layout.fillWidth: true
+                text: qsTr("Duplicate")
+                variant: "ghost"
+                onClicked: {
+                    const key = eventContextMenu.targetEvent.key
+                    eventContextMenu.close()
+                    backend.duplicateEvent(key)
+                }
+            }
+
+            RenButton {
+                visible: (eventContextMenu.targetEvent.conferenceUrl || "") !== ""
+                Layout.fillWidth: true
+                text: qsTr("Join meeting")
+                variant: "ghost"
+                onClicked: {
+                    const url = eventContextMenu.targetEvent.conferenceUrl
+                    eventContextMenu.close()
+                    backend.openExternalUrl(url)
+                }
+            }
+
+            RenButton {
+                visible: (eventContextMenu.targetEvent.conferenceUrl || "") !== ""
+                Layout.fillWidth: true
+                text: qsTr("Copy meeting link")
+                variant: "ghost"
+                onClicked: {
+                    const url = eventContextMenu.targetEvent.conferenceUrl
+                    eventContextMenu.close()
+                    backend.copyToClipboard(url)
+                }
+            }
+
+            RowLayout {
+                visible: (eventContextMenu.targetEvent.rsvp || "") !== "" && !eventContextMenu.targetEvent.readOnly
+                Layout.fillWidth: true
+                spacing: 4
+
+                RenButton {
+                    Layout.fillWidth: true
+                    text: qsTr("Yes")
+                    fontSize: 11
+                    variant: eventContextMenu.targetEvent.rsvp === "accepted" ? "active" : "secondary"
+                    onClicked: {
+                        const ev = eventContextMenu.targetEvent
+                        eventContextMenu.close()
+                        backend.respondToInvite(ev.calendarSlug, ev.id, "accepted")
+                    }
+                }
+                RenButton {
+                    Layout.fillWidth: true
+                    text: qsTr("Maybe")
+                    fontSize: 11
+                    variant: eventContextMenu.targetEvent.rsvp === "tentative" ? "active" : "secondary"
+                    onClicked: {
+                        const ev = eventContextMenu.targetEvent
+                        eventContextMenu.close()
+                        backend.respondToInvite(ev.calendarSlug, ev.id, "tentative")
+                    }
+                }
+                RenButton {
+                    Layout.fillWidth: true
+                    text: qsTr("No")
+                    fontSize: 11
+                    variant: eventContextMenu.targetEvent.rsvp === "declined" ? "active" : "secondary"
+                    onClicked: {
+                        const ev = eventContextMenu.targetEvent
+                        eventContextMenu.close()
+                        backend.respondToInvite(ev.calendarSlug, ev.id, "declined")
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: !eventContextMenu.targetEvent.readOnly
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: win.borderColor
+            }
+
+            RenButton {
+                visible: !eventContextMenu.targetEvent.readOnly
+                Layout.fillWidth: true
+                text: qsTr("Delete")
+                variant: "ghost"
+                onClicked: {
+                    const ev = eventContextMenu.targetEvent
+                    eventContextMenu.close()
+                    if (ev.isRecurring) {
+                        eventDialog.openForView(ev)
+                        eventDialog.requestDelete()
+                    } else {
+                        backend.deleteEvent(ev.calendarSlug, ev.id)
+                    }
+                }
+            }
+        }
+    }
 
     // Keyboard shortcuts overlay (`?`)
     Popup {
