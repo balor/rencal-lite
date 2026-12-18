@@ -6,6 +6,7 @@ Item {
     property string name: ""
     property color color: theme.foreground
     property real iconSize: 16
+    property bool animated: false
 
     implicitWidth: iconSize
     implicitHeight: iconSize
@@ -13,6 +14,7 @@ Item {
     height: iconSize
 
     readonly property bool isStroke: name === "sidebar" || name === "settings" || name === "cloud"
+    readonly property bool isCloudSpin: name === "cloud" && animated
     readonly property real viewBoxW: name === "cloud" ? 17 : ((name === "sidebar" || name === "search") ? 16 : 24)
     readonly property real viewBoxH: name === "cloud" ? 13 : ((name === "sidebar" || name === "search") ? 16 : 24)
     readonly property real scaleFactor: Math.min(width / viewBoxW, height / viewBoxH)
@@ -48,15 +50,41 @@ Item {
         preferredRendererType: Shape.CurveRenderer
         layer.enabled: false
 
+        // Base outline (dimmed underlayer when chasing-dash sync animation is active)
         ShapePath {
-            strokeColor: icon.isStroke ? icon.color : "transparent"
+            strokeColor: icon.isStroke
+                ? (icon.isCloudSpin ? Qt.alpha(icon.color, 0.25) : icon.color)
+                : "transparent"
             fillColor: icon.isStroke ? "transparent" : icon.color
-            strokeWidth: icon.isStroke ? (icon.name === "settings" ? 2.0 : 1.3) : 0
+            strokeWidth: icon.isStroke ? (icon.name === "settings" ? 2.0 : 1.35) : 0
             capStyle: ShapePath.SquareCap
             joinStyle: ShapePath.MiterJoin
 
             PathSvg {
                 path: icon.svgPath
+            }
+        }
+
+        // Animated marching highlight along the cloud outline during sync
+        ShapePath {
+            strokeColor: icon.isCloudSpin ? icon.color : "transparent"
+            fillColor: "transparent"
+            strokeWidth: icon.isCloudSpin ? 1.55 : 0
+            strokeStyle: ShapePath.DashLine
+            dashPattern: [12, 16]
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+
+            NumberAnimation on dashOffset {
+                from: 28
+                to: 0
+                duration: 850
+                loops: Animation.Infinite
+                running: icon.isCloudSpin && icon.visible
+            }
+
+            PathSvg {
+                path: icon.isCloudSpin ? icon.svgPath : ""
             }
         }
 

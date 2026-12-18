@@ -4,12 +4,13 @@ import QtQuick.Controls
 AbstractButton {
     id: btn
 
-    // "ghost" | "secondary" | "active" | "primary" | "destructive"
+    // "ghost" | "secondary" | "active" | "primary" | "destructive" | "info"
     property string variant: "secondary"
     property bool uppercase: false
     property int fontSize: 12
     property string iconName: ""
     property int iconSize: 15
+    property bool iconAnimated: false
     property string trailingIconName: ""
 
     implicitHeight: 32
@@ -23,6 +24,7 @@ AbstractButton {
 
     readonly property color fg: theme.foreground
     readonly property color accentColor: theme.accent
+    readonly property color infoColor: theme.colors.blue || theme.accent
     readonly property color dangerColor: theme.colors.red || "#c34043"
 
     readonly property color bgColor: {
@@ -31,6 +33,8 @@ AbstractButton {
             return down ? Qt.darker(accentColor, 1.12) : (hovered ? Qt.lighter(accentColor, 1.06) : accentColor)
         if (variant === "destructive")
             return down ? Qt.darker(dangerColor, 1.15) : (hovered ? Qt.lighter(dangerColor, 1.08) : dangerColor)
+        if (variant === "info")
+            return Qt.alpha(infoColor, hovered ? 0.20 : 0.14)
         if (variant === "active")
             return hovered ? Qt.alpha(fg, 0.18) : Qt.alpha(fg, 0.14)
         if (variant === "secondary")
@@ -43,14 +47,17 @@ AbstractButton {
         if (!enabled) return Qt.alpha(fg, 0.35)
         if (variant === "primary") return theme.accentForeground
         if (variant === "destructive") return theme.background
+        if (variant === "info") return infoColor
         return fg
     }
 
     background: Rectangle {
         radius: 0
         color: btn.bgColor
-        border.width: btn.variant === "secondary" || btn.variant === "active" ? 1 : 0
-        border.color: Qt.alpha(btn.fg, btn.variant === "active" ? 0.22 : 0.12)
+        border.width: (btn.variant === "secondary" || btn.variant === "active" || btn.variant === "info") ? 1 : 0
+        border.color: btn.variant === "info"
+            ? Qt.alpha(btn.infoColor, 0.45)
+            : Qt.alpha(btn.fg, btn.variant === "active" ? 0.22 : 0.12)
     }
 
     contentItem: Item {
@@ -64,6 +71,7 @@ AbstractButton {
                 visible: btn.iconName !== ""
                 name: btn.iconName
                 iconSize: btn.iconSize
+                animated: btn.iconAnimated
                 color: btn.textColor
                 anchors.verticalCenter: parent.verticalCenter
             }

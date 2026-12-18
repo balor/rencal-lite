@@ -141,21 +141,15 @@ ApplicationWindow {
                             objectName: "syncButton"
                             iconName: "cloud"
                             iconSize: 16
-                            variant: "ghost"
-                            Layout.preferredWidth: 32
-                            enabled: !backend.syncing
+                            iconAnimated: backend.syncing
+                            text: backend.syncing ? qsTr("Syncing...") : ""
+                            uppercase: true
+                            fontSize: 11
+                            variant: backend.syncing ? "info" : "ghost"
                             ToolTip.visible: hovered
                             ToolTip.delay: 350
                             ToolTip.text: backend.syncing ? qsTr("Syncing...") : backend.syncStatusText
-                            onClicked: backend.syncNow()
-
-                            SequentialAnimation on opacity {
-                                running: backend.syncing
-                                loops: Animation.Infinite
-                                onRunningChanged: if (!running) syncBtn.opacity = 1.0
-                                NumberAnimation { from: 1.0; to: 0.35; duration: 500 }
-                                NumberAnimation { from: 0.35; to: 1.0; duration: 500 }
-                            }
+                            onClicked: if (!backend.syncing) backend.syncNow()
                         }
 
                         // Compact period title + nav when sidebar is collapsed
@@ -237,7 +231,7 @@ ApplicationWindow {
                         color: win.borderColor
                     }
 
-                    // Subtle indeterminate progress sweep for background reloads after initial load
+                    // Subtle indeterminate progress sweep for background reloads and active sync
                     Item {
                         id: bgLoadBar
                         anchors.left: parent.left
@@ -245,7 +239,7 @@ ApplicationWindow {
                         anchors.bottom: parent.bottom
                         height: 2
                         clip: true
-                        visible: backend.loading && !backend.initialLoading
+                        visible: (backend.loading && !backend.initialLoading) || backend.syncing
 
                         Rectangle {
                             id: bgLoadSweep
