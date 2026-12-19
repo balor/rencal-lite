@@ -100,7 +100,7 @@ Popup {
     }
 
     contentItem: ColumnLayout {
-        implicitWidth: 224
+        implicitWidth: 222
         spacing: 8
 
         // Month navigation header
@@ -135,10 +135,11 @@ Popup {
             }
         }
 
-        // Weekday headers
+        // Weekday headers + day cells (strictly uniform 30x30 square cells)
         GridLayout {
             Layout.fillWidth: true
             columns: 7
+            uniformCellWidths: true
             columnSpacing: 2
             rowSpacing: 2
 
@@ -149,7 +150,8 @@ Popup {
                 delegate: Label {
                     required property string modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 20
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 22
                     text: modelData
                     font.pixelSize: 10
                     font.weight: Font.DemiBold
@@ -166,7 +168,8 @@ Popup {
                     required property var modelData
                     readonly property bool isSel: modelData.iso === picker.selectedIso
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 28
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
                     radius: 0
                     color: isSel
                         ? theme.accent

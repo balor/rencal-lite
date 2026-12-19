@@ -163,6 +163,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     columns: 7
+                    uniformCellWidths: true
                     rowSpacing: 2
                     columnSpacing: 1
 

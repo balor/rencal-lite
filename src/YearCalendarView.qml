@@ -56,6 +56,7 @@ Item {
                 anchors.top: parent.top
                 anchors.margins: 12
                 columns: root.width >= 980 ? 4 : (root.width >= 680 ? 3 : 2)
+                uniformCellWidths: true
                 columnSpacing: 12
                 rowSpacing: 12
 
@@ -131,6 +132,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 columns: 7
+                                uniformCellWidths: true
                                 columnSpacing: 1
                                 rowSpacing: 1
 
