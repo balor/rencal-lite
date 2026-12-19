@@ -635,7 +635,7 @@ Dialog {
 
                     HoverHandler { id: calBadgeHover }
                     ToolTip.visible: calBadgeHover.hovered
-                    ToolTip.delay: 200
+                    ToolTip.delay: 350
                     ToolTip.text: dlg.currentEvent.readOnly
                         ? qsTr("Calendar: %1").arg((dlg.currentEvent.calendarName || "") + " (" + qsTr("Read-only") + ")")
                         : qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
@@ -769,7 +769,7 @@ Dialog {
 
                                 HoverHandler { id: titleSwatchHover }
                                 ToolTip.visible: titleSwatchHover.hovered && (dlg.currentEvent.calendarName || "") !== ""
-                                ToolTip.delay: 200
+                                ToolTip.delay: 350
                                 ToolTip.text: qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
                             }
                         }
@@ -1052,7 +1052,7 @@ Dialog {
 
                                             HoverHandler { id: badgeHover }
                                             ToolTip.visible: badgeHover.hovered
-                                            ToolTip.delay: 150
+                                            ToolTip.delay: 350
                                             ToolTip.text: dlg.guestStatusLabel(guestRow.st)
 
                                             RenIcon {
@@ -1804,7 +1804,7 @@ Dialog {
 
                                                 HoverHandler { id: chipStatusHover }
                                                 ToolTip.visible: chipStatusHover.hovered
-                                                ToolTip.delay: 150
+                                                ToolTip.delay: 350
                                                 ToolTip.text: dlg.guestStatusLabel(chip.st)
                                             }
 
