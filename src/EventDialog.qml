@@ -7,6 +7,7 @@ Dialog {
     id: dlg
     objectName: "eventDialog"
     anchors.centerIn: Overlay.overlay
+    width: dlg.editMode ? 488 : 456
     modal: true
     focus: true
     padding: 0
@@ -125,6 +126,13 @@ Dialog {
         const dt = parseIsoDate(iso)
         const sameYear = dt.getFullYear() === (new Date()).getFullYear()
         return Qt.formatDate(dt, sameYear ? "dddd, MMMM d" : "ddd, MMM d, yyyy")
+    }
+
+    function formatCompactDate(iso) {
+        if (!iso) return ""
+        const dt = parseIsoDate(iso)
+        const sameYear = dt.getFullYear() === (new Date()).getFullYear()
+        return Qt.formatDate(dt, sameYear ? "MMM d" : "MMM d, yyyy")
     }
 
     function formatChipTime(mins) {
@@ -514,6 +522,7 @@ Dialog {
     function populateFields(ev) {
         if (!ev) return
         summaryField.text = ev.summary || ""
+        summaryField.cursorPosition = 0
         editAllDay = !!ev.isAllDay
         editStartDate = ev.startDate || backend.activeDateKey
         editEndDate = ev.endDate || ev.startDate || backend.activeDateKey
@@ -757,7 +766,7 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        implicitWidth: dlg.editMode ? 488 : 452
+        width: dlg.width
         spacing: 0
 
         // ============================================================
@@ -907,7 +916,7 @@ Dialog {
 
                 ColumnLayout {
                     id: viewBodyCol
-                    width: viewBodyScroll.availableWidth - 36
+                    width: Math.max(200, viewBodyScroll.availableWidth - 36)
                     x: 18
                     y: 12
                     spacing: 16
@@ -1601,13 +1610,19 @@ Dialog {
             ScrollView {
                 id: editScroll
                 Layout.fillWidth: true
-                Layout.maximumHeight: 560
+                Layout.preferredHeight: Math.min(540, editBodyCol.implicitHeight + 16)
+                Layout.maximumHeight: 540
+                contentWidth: availableWidth
+                contentHeight: editBodyCol.implicitHeight + 16
                 clip: true
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
                 ColumnLayout {
-                    width: editScroll.availableWidth - 36
+                    id: editBodyCol
+                    width: Math.max(200, editScroll.availableWidth - 36)
                     x: 18
+                    y: 4
                     spacing: 14
 
                     // Optional natural-language quick-add bar (shown on `A` or Quick-add toggle)
@@ -1891,6 +1906,7 @@ Dialog {
                                 Layout.fillWidth: true
                                 Layout.topMargin: 4
                                 implicitHeight: timeOptCol.implicitHeight + 20
+                                clip: true
                                 radius: 0
                                 color: dlg.surfaceBg
                                 border.color: dlg.borderColor
@@ -1928,7 +1944,7 @@ Dialog {
 
                                             RenButton {
                                                 id: optEndDateBtn
-                                                text: dlg.formatChipDate(dlg.editEndDate)
+                                                text: dlg.formatCompactDate(dlg.editEndDate)
                                                 fontSize: 11
                                                 variant: "secondary"
                                                 Layout.preferredHeight: 26
