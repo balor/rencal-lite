@@ -1451,6 +1451,46 @@ else:
         QVERIFY(formatted.contains("14:00"));
         QVERIFY(!formatted.startsWith("2026-12-16"));
     }
+
+    void backendFormatsExpiredGoogleOAuthErrorAndFullDetails() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        const QString provDir = dir.filePath("providers");
+        QVERIFY(QDir().mkpath(calData + "/holidays/.caldir"));
+        QVERIFY(QDir().mkpath(provDir));
+
+        const QString provPath = provDir + "/caldir-provider-fake";
+        const QString script = QStringLiteral(R"(#!/usr/bin/env python3
+import json, sys
+sys.stdin.readline()
+err = 'Failed to fetch events: HTTP Error. Code: 403 Forbidden, message: {\n  "error": {\n    "code": 403,\n    "message": "Permission denied on the service.",\n    "status": "PERMISSION_DENIED"\n  }\n}'
+print(json.dumps({"status": "error", "error": err}))
+)");
+        QVERIFY(write(provPath, script.toUtf8()));
+        QFile::setPermissions(provPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        QVERIFY(write(
+            calData + "/holidays/.caldir/config.toml",
+            "name = \"Holidays in Poland\"\n[remote]\nprovider = \"fake\"\nfake_id = \"holidays\"\n"));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg, provDir);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.errorMessage().isEmpty(), 5000);
+        QTRY_VERIFY(!backend.syncing());
+        QVERIFY(backend.errorSuggestsReconnect());
+        QVERIFY(backend.errorMessage().contains("Google OAuth session expired"));
+        QVERIFY(!backend.errorMessage().contains('\n'));
+        QVERIFY(backend.errorDetails().contains("[Holidays in Poland]"));
+        QVERIFY(backend.errorDetails().contains("PERMISSION_DENIED"));
+
+        backend.clearError();
+        QVERIFY(backend.errorMessage().isEmpty());
+        QVERIFY(backend.errorDetails().isEmpty());
+        QVERIFY(!backend.errorSuggestsReconnect());
+        backend.waitForIdle();
+    }
 };
 
 QTEST_MAIN(renCalTests)

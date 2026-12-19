@@ -25,7 +25,7 @@ ApplicationWindow {
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
-    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || importDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
+    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || importDialog.opened || errorDetailsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
 
     onActiveChanged: {
         if (active)
@@ -324,11 +324,11 @@ ApplicationWindow {
                     }
                 }
 
-                // Error banner (single-line clipped with full tooltip + dismiss button)
+                // Error banner (single-line clipped with Reconnect / Details / Dismiss actions)
                 Rectangle {
                     visible: backend.errorMessage !== ""
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: 36
                     clip: true
                     color: Qt.alpha(theme.colors.red || "#c34043", 0.20)
 
@@ -344,7 +344,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 8
-                        spacing: 8
+                        spacing: 6
 
                         Label {
                             Layout.fillWidth: true
@@ -358,6 +358,29 @@ ApplicationWindow {
                             ToolTip.visible: errBannerHover.hovered && truncated
                             ToolTip.delay: 350
                             ToolTip.text: backend.errorMessage
+                        }
+
+                        RenButton {
+                            visible: backend.errorSuggestsReconnect
+                            text: qsTr("Reconnect")
+                            variant: "secondary"
+                            fontSize: 11
+                            uppercase: true
+                            Layout.preferredHeight: 26
+                            onClicked: {
+                                settingsDialog.tabIndex = 1
+                                settingsDialog.open()
+                            }
+                        }
+
+                        RenButton {
+                            visible: backend.errorDetails !== ""
+                            text: qsTr("Details")
+                            variant: "ghost"
+                            fontSize: 11
+                            uppercase: true
+                            Layout.preferredHeight: 26
+                            onClicked: errorDetailsDialog.open()
                         }
 
                         RenButton {
@@ -723,6 +746,198 @@ ApplicationWindow {
     SettingsDialog {
         id: settingsDialog
         onImportIcsRequested: importDialog.openPicker()
+    }
+
+    // Full error details dialog (selectable log + actionable Google OAuth recovery tip)
+    Dialog {
+        id: errorDetailsDialog
+        anchors.centerIn: Overlay.overlay
+        width: 560
+        modal: true
+        focus: true
+        padding: 0
+        header: null
+        footer: null
+        Material.roundedScale: Material.NotRounded
+
+        property bool copiedError: false
+
+        Timer {
+            id: errorCopyTimer
+            interval: 1500
+            onTriggered: errorDetailsDialog.copiedError = false
+        }
+
+        background: Rectangle {
+            color: win.popoverBg
+            border.color: win.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.52)
+        }
+
+        contentItem: ColumnLayout {
+            width: errorDetailsDialog.width
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 12
+                Layout.topMargin: 14
+                Layout.bottomMargin: 10
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Error details")
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    font.capitalization: Font.AllUppercase
+                    color: theme.foreground
+                }
+
+                RenButton {
+                    iconName: "close"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Close")
+                    onClicked: errorDetailsDialog.close()
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.bottomMargin: 16
+                spacing: 12
+
+                // Actionable Google OAuth recovery guide
+                Rectangle {
+                    visible: backend.errorSuggestsReconnect
+                    Layout.fillWidth: true
+                    implicitHeight: oauthTipCol.implicitHeight + 20
+                    radius: 0
+                    color: Qt.alpha(theme.accent, 0.12)
+                    border.width: 1
+                    border.color: Qt.alpha(theme.accent, 0.45)
+
+                    ColumnLayout {
+                        id: oauthTipCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("How to fix expired Google OAuth sessions")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: theme.accent
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("1. Open Settings → Accounts and reconnect your Google account.\n2. If using custom Google Cloud OAuth credentials, switch your app's Audience from Testing to In production (Publish app) so refresh tokens do not expire every 7 days.")
+                            font.pixelSize: 12
+                            color: Qt.alpha(theme.foreground, 0.90)
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // Full selectable raw error log
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 260
+                    radius: 0
+                    color: Qt.alpha(theme.foreground, 0.04)
+                    border.width: 1
+                    border.color: win.borderColor
+
+                    ScrollView {
+                        id: errDetailsScroll
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        contentWidth: availableWidth
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+                        TextEdit {
+                            width: errDetailsScroll.availableWidth - 10
+                            readOnly: true
+                            selectByMouse: true
+                            text: backend.errorDetails !== "" ? backend.errorDetails : backend.errorMessage
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            color: Qt.alpha(theme.foreground, 0.88)
+                            selectionColor: Qt.alpha(theme.accent, 0.35)
+                            selectedTextColor: theme.foreground
+                            wrapMode: TextEdit.WrapAnywhere
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: win.borderColor
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 12
+                Layout.bottomMargin: 12
+                spacing: 8
+
+                RenButton {
+                    iconName: errorDetailsDialog.copiedError ? "check" : "copy"
+                    iconSize: 13
+                    text: errorDetailsDialog.copiedError ? qsTr("Copied") : qsTr("Copy error")
+                    variant: "secondary"
+                    uppercase: true
+                    onClicked: {
+                        backend.copyToClipboard(backend.errorDetails !== "" ? backend.errorDetails : backend.errorMessage)
+                        errorDetailsDialog.copiedError = true
+                        errorCopyTimer.restart()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    visible: backend.errorSuggestsReconnect
+                    text: qsTr("Open Accounts")
+                    variant: "primary"
+                    uppercase: true
+                    onClicked: {
+                        errorDetailsDialog.close()
+                        settingsDialog.tabIndex = 1
+                        settingsDialog.open()
+                    }
+                }
+
+                RenButton {
+                    text: qsTr("Close")
+                    variant: "ghost"
+                    uppercase: true
+                    onClicked: errorDetailsDialog.close()
+                }
+            }
+        }
     }
 
     ImportDialog { id: importDialog }

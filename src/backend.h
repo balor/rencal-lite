@@ -34,6 +34,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool syncPending READ syncPending NOTIFY syncingChanged)
     Q_PROPERTY(QString syncStatusText READ syncStatusText NOTIFY syncingChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
+    Q_PROPERTY(QString errorDetails READ errorDetails NOTIFY errorMessageChanged)
+    Q_PROPERTY(bool errorSuggestsReconnect READ errorSuggestsReconnect NOTIFY errorMessageChanged)
     Q_PROPERTY(int totalEventsLoaded READ totalEventsLoaded NOTIFY eventsLoaded)
     Q_PROPERTY(int calendarCount READ calendarCount NOTIFY calendarsChanged)
 
@@ -93,6 +95,8 @@ public:
     bool syncPending() const { return !m_pendingSyncSlugs.isEmpty() || m_pendingFullSync; }
     QString syncStatusText() const { return m_syncStatusText; }
     QString errorMessage() const { return m_errorMessage; }
+    QString errorDetails() const { return m_errorDetails; }
+    bool errorSuggestsReconnect() const { return m_errorSuggestsReconnect; }
     int totalEventsLoaded() const { return m_events.size(); }
     int calendarCount() const { return m_calendars.size(); }
 
@@ -244,7 +248,7 @@ private:
     void flushPendingSync();
     void saveGroupsToDisk();
     bool weekStartsMonday() const { return m_firstDayOfWeek != QStringLiteral("sunday"); }
-    void setError(const QString &msg);
+    void setError(const QString &msg, const QString &details = {}, bool suggestsReconnect = false);
     void persistEventChange(const EventItem &ev);
 
     std::shared_ptr<RencalBridge> m_bridge;
@@ -275,6 +279,8 @@ private:
     bool m_syncing = false;
     QString m_syncStatusText = QStringLiteral("Up-to-date");
     QString m_errorMessage;
+    QString m_errorDetails;
+    bool m_errorSuggestsReconnect = false;
     QVariantList m_pendingMassDeletes;
     bool m_connectingAccount = false;
     QString m_connectMessage;

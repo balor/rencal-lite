@@ -374,6 +374,22 @@ void Backend::setAutoSyncDelaysForTesting(int debounceMs, int maxWaitMs) {
     m_autoSyncMaxWait.setInterval(maxWaitMs);
 }
 
+static bool isGoogleAuthExpiredError(const QString &rawMessage) {
+    const QString lower = rawMessage.toLower();
+    if (lower.contains(QStringLiteral("invalid_grant"))
+        || lower.contains(QStringLiteral("credentials_missing"))
+        || lower.contains(QStringLiteral("unauthenticated"))
+        || lower.contains(QStringLiteral("401 unauthorized"))) {
+        return true;
+    }
+    if (lower.contains(QStringLiteral("403 forbidden"))
+        && (lower.contains(QStringLiteral("permission denied on the service"))
+            || lower.contains(QStringLiteral("access_denied")))) {
+        return true;
+    }
+    return false;
+}
+
 static QString summarizeSyncFailureMessage(const QString &rawMessage) {
     QString msg = rawMessage.trimmed();
     // Extract concise error text from embedded Google / HTTP JSON payloads.
@@ -406,12 +422,16 @@ static QString summarizeSyncFailureMessage(const QString &rawMessage) {
     return msg.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
 }
 
-void Backend::setError(const QString &msg) {
+void Backend::setError(const QString &msg, const QString &details, bool suggestsReconnect) {
     const QString clean = msg.trimmed().isEmpty()
         ? QString()
         : QString(msg).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
-    if (m_errorMessage != clean) {
+    const QString cleanDetails = clean.isEmpty() ? QString() : details.trimmed();
+    const bool cleanReconnect = !clean.isEmpty() && suggestsReconnect;
+    if (m_errorMessage != clean || m_errorDetails != cleanDetails || m_errorSuggestsReconnect != cleanReconnect) {
         m_errorMessage = clean;
+        m_errorDetails = cleanDetails;
+        m_errorSuggestsReconnect = cleanReconnect;
         emit errorMessageChanged();
     }
 }
@@ -1342,7 +1362,11 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
             self->m_lastSyncFinishedTimer.restart();
             if (!err.isEmpty()) {
                 self->m_syncStatusText = tr("Sync failed");
-                self->setError(err);
+                const bool authExpired = isGoogleAuthExpiredError(err);
+                const QString summary = authExpired
+                    ? tr("Google OAuth session expired — reconnect account in Settings → Accounts")
+                    : summarizeSyncFailureMessage(err);
+                self->setError(summary, err, authExpired);
             } else {
                 const QJsonObject data = env.value("data").toObject();
                 const QJsonArray failures = data.value("failures").toArray();
@@ -1360,23 +1384,44 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
                     self->setError({});
                 } else {
                     self->m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
-                    const QJsonObject firstFail = failures.first().toObject();
-                    const QString slug = firstFail.value(QStringLiteral("calendar_slug")).toString();
-                    QString calLabel = slug;
-                    for (const CalendarInfo &c : self->m_calendars) {
-                        if (c.slug == slug && !c.name.isEmpty()) {
-                            calLabel = c.name;
-                            break;
+                    auto labelForSlug = [&](const QString &slug) {
+                        for (const CalendarInfo &c : self->m_calendars) {
+                            if (c.slug == slug && !c.name.isEmpty())
+                                return c.name;
                         }
+                        return slug;
+                    };
+
+                    bool anyAuthExpired = false;
+                    QStringList detailBlocks;
+                    for (const QJsonValue &fv : failures) {
+                        const QJsonObject fo = fv.toObject();
+                        const QString fSlug = fo.value(QStringLiteral("calendar_slug")).toString();
+                        const QString fRaw = fo.value(QStringLiteral("message")).toString().trimmed();
+                        if (isGoogleAuthExpiredError(fRaw))
+                            anyAuthExpired = true;
+                        const QString fLabel = labelForSlug(fSlug);
+                        detailBlocks.append(fLabel.isEmpty()
+                            ? fRaw
+                            : QStringLiteral("[%1]\n%2").arg(fLabel, fRaw));
                     }
-                    const QString detail = summarizeSyncFailureMessage(
+
+                    const QJsonObject firstFail = failures.first().toObject();
+                    const QString firstLabel = labelForSlug(firstFail.value(QStringLiteral("calendar_slug")).toString());
+                    const QString firstDetail = summarizeSyncFailureMessage(
                         firstFail.value(QStringLiteral("message")).toString());
-                    QString banner = calLabel.isEmpty()
-                        ? detail
-                        : QStringLiteral("%1: %2").arg(calLabel, detail);
+
+                    QString banner;
+                    if (anyAuthExpired) {
+                        banner = tr("Google OAuth session expired — reconnect account in Settings → Accounts");
+                    } else {
+                        banner = firstLabel.isEmpty()
+                            ? firstDetail
+                            : QStringLiteral("%1: %2").arg(firstLabel, firstDetail);
+                    }
                     if (failures.size() > 1)
                         banner += QStringLiteral(" (%1)").arg(tr("+%1 more").arg(failures.size() - 1));
-                    self->setError(banner);
+                    self->setError(banner, detailBlocks.join(QStringLiteral("\n\n")), anyAuthExpired);
                 }
                 if (changedCalendars > 0)
                     self->loadEventsForCurrentRange();
