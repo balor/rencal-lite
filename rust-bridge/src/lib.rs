@@ -182,6 +182,29 @@ const DEFAULT_COLORS: &[&str] = &[
     "#7986cb", "#33b679", "#8e24aa", "#e67c73", "#f6bf26", "#f4511e", "#039be5", "#0b8043",
 ];
 
+/// Google Calendar's per-event colors by `X-GOOGLE-COLOR-ID` (from Google API `colors.get`).
+const GOOGLE_EVENT_COLORS: &[(&str, &str)] = &[
+    ("1", "#7986cb"),
+    ("2", "#33b679"),
+    ("3", "#8e24aa"),
+    ("4", "#e67c73"),
+    ("5", "#f6bf26"),
+    ("6", "#f4511e"),
+    ("7", "#039be5"),
+    ("8", "#616161"),
+    ("9", "#3f51b5"),
+    ("10", "#0b8043"),
+    ("11", "#d50000"),
+];
+
+fn google_event_color(event: &Event) -> Option<&'static str> {
+    let id = event.x_property("X-GOOGLE-COLOR-ID")?;
+    GOOGLE_EVENT_COLORS
+        .iter()
+        .find(|(color_id, _)| *color_id == id)
+        .map(|(_, hex)| *hex)
+}
+
 fn fallback_color(slug: &str) -> String {
     let hash = slug
         .bytes()
@@ -418,7 +441,9 @@ fn to_event_dto(
         } else {
             format_minutes(end_minutes, use_24h)
         },
-        color: cal_color.to_string(),
+        color: google_event_color(e)
+            .unwrap_or(cal_color)
+            .to_string(),
         read_only,
         is_recurring,
         rrule,
@@ -2949,5 +2974,20 @@ print(json.dumps({{"status": "success", "data": []}}))
         let remote_evs = bridge.caldir.read().calendar("remote").unwrap().events().unwrap();
         assert!(remote_evs[0].event().organizer.is_none());
         assert!(remote_evs[0].event().attendees.is_empty());
+    }
+
+    #[test]
+    fn google_event_color_overrides_calendar_color_when_present() {
+        let mut ev = Event::new(
+            "Colored",
+            EventTime::Date(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()),
+        );
+        let base = to_event_dto(&ev, "work", "#63da38", None, false, false, None, true);
+        assert_eq!(base.color, "#63da38");
+
+        ev.x_properties
+            .push(caldir_core::XProperty::new("X-GOOGLE-COLOR-ID", "11"));
+        let overridden = to_event_dto(&ev, "work", "#63da38", None, false, false, None, true);
+        assert_eq!(overridden.color, "#d50000");
     }
 }

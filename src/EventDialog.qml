@@ -28,6 +28,7 @@ Dialog {
     property string recUntilDate: ""
     property int recCount: 10
     property var editAttendees: []
+    property var editReminders: []
     property bool copiedConfLink: false
     property bool copiedLocation: false
     property bool copiedGuests: false
@@ -40,6 +41,14 @@ Dialog {
     readonly property color declinedColor: theme.colors.red || "#e46876"
     readonly property color tentativeColor: theme.colors.yellow || "#e6c384"
     readonly property color meetColor: theme.colors.blue || theme.accent
+    readonly property color activeEventColor: {
+        if (editMode) {
+            const cals = backend.writableCalendars
+            if (calCombo.currentIndex >= 0 && calCombo.currentIndex < cals.length)
+                return cals[calCombo.currentIndex].color || theme.accent
+        }
+        return currentEvent.color || theme.accent
+    }
 
     readonly property var weekDayButtons: [
         { code: "MO", label: "M" },
@@ -59,14 +68,16 @@ Dialog {
     ]
 
     readonly property var reminderPresets: [
-        { label: qsTr("No reminder"), mins: -1 },
+        { label: qsTr("Add notification..."), mins: -1 },
         { label: qsTr("At time of event"), mins: 0 },
         { label: qsTr("5 min before"), mins: 5 },
         { label: qsTr("10 min before"), mins: 10 },
         { label: qsTr("15 min before"), mins: 15 },
         { label: qsTr("30 min before"), mins: 30 },
         { label: qsTr("1 hour before"), mins: 60 },
-        { label: qsTr("1 day before"), mins: 1440 }
+        { label: qsTr("2 hours before"), mins: 120 },
+        { label: qsTr("1 day before"), mins: 1440 },
+        { label: qsTr("1 week before"), mins: 10080 }
     ]
 
     // Dynamic human-readable recurrence presets tied to the selected start date
@@ -123,6 +134,28 @@ Dialog {
         return parts.join(" · ")
     }
 
+    function guestStatusLabel(status) {
+        const st = (status || "").toLowerCase()
+        if (st === "accepted") return qsTr("Accepted")
+        if (st === "declined") return qsTr("Declined")
+        if (st === "tentative") return qsTr("Maybe")
+        return qsTr("Awaiting response")
+    }
+
+    function recurrenceLabel(ev) {
+        if (!ev || !ev.isRecurring) return ""
+        const desc = backend.describeRrule(ev.rrule || "", ev.startDate || "")
+        if (desc && desc !== "")
+            return qsTr("Repeats: %1").arg(desc)
+        return qsTr("Recurring")
+    }
+
+    function hasSeparateOrganizer() {
+        const orgName = (currentEvent.organizerName || "").trim()
+        const calName = (currentEvent.calendarName || "").trim()
+        return orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase()
+    }
+
     function isGroupOrRoomEmail(email) {
         const e = (email || "").toLowerCase()
         return e.indexOf("@group.calendar.google.com") >= 0 || e.indexOf("@resource.calendar.google.com") >= 0
@@ -131,17 +164,16 @@ Dialog {
     function primaryCalendarLine() {
         const orgName = (currentEvent.organizerName || "").trim()
         const calName = (currentEvent.calendarName || "").trim()
-        if (orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase())
+        if (hasSeparateOrganizer())
             return orgName
         return calName
     }
 
     function secondaryCalendarLine() {
-        const orgName = (currentEvent.organizerName || "").trim()
         const orgEmail = (currentEvent.organizerEmail || "").trim()
         const calName = (currentEvent.calendarName || "").trim()
-        if (orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase())
-            return calName
+        if (hasSeparateOrganizer())
+            return calName !== "" ? qsTr("Calendar: %1").arg(calName) : ""
         if (orgEmail !== "" && !isGroupOrRoomEmail(orgEmail) && orgEmail.toLowerCase() !== calName.toLowerCase())
             return qsTr("Organized by %1").arg(orgEmail)
         return ""
@@ -277,14 +309,59 @@ Dialog {
         return h * 60 + m
     }
 
-    function describeReminders(list) {
-        if (!list || list.length === 0) return ""
-        const m = list[0]
-        for (let i = 0; i < reminderPresets.length; ++i) {
-            if (reminderPresets[i].mins === m)
-                return reminderPresets[i].label
+    function formatReminderMinutes(m) {
+        const mins = parseInt(m, 10)
+        if (isNaN(mins) || mins < 0) return ""
+        if (mins === 0) return qsTr("At time of event")
+        if (mins % 10080 === 0) {
+            const w = mins / 10080
+            return w === 1 ? qsTr("1 week before") : qsTr("%1 weeks before").arg(w)
         }
-        return qsTr("%1 min before").arg(m)
+        if (mins % 1440 === 0) {
+            const d = mins / 1440
+            return d === 1 ? qsTr("1 day before") : qsTr("%1 days before").arg(d)
+        }
+        if (mins % 60 === 0) {
+            const h = mins / 60
+            return h === 1 ? qsTr("1 hour before") : qsTr("%1 hours before").arg(h)
+        }
+        return qsTr("%1 min before").arg(mins)
+    }
+
+    function sortedUniqueReminders(list) {
+        if (!list || list.length === 0) return []
+        const seen = {}
+        const out = []
+        for (let i = 0; i < list.length; ++i) {
+            const v = parseInt(list[i], 10)
+            if (isNaN(v) || v < 0) continue
+            if (!seen[v]) {
+                seen[v] = true
+                out.push(v)
+            }
+        }
+        out.sort(function(a, b) { return a - b })
+        return out
+    }
+
+    function addEditReminder(mins) {
+        const v = parseInt(mins, 10)
+        if (isNaN(v) || v < 0) return
+        const next = editReminders.slice()
+        if (next.indexOf(v) < 0) {
+            next.push(v)
+            next.sort(function(a, b) { return a - b })
+            editReminders = next
+        }
+    }
+
+    function removeEditReminder(mins) {
+        const next = []
+        for (let i = 0; i < editReminders.length; ++i) {
+            if (editReminders[i] !== mins)
+                next.push(editReminders[i])
+        }
+        editReminders = next
     }
 
     function populateFields(ev) {
@@ -343,19 +420,9 @@ Dialog {
         }
         rruleCombo.currentIndex = ruleIdx
 
-        // Populate reminder preset
-        const rems = ev.reminders || []
-        let remIdx = 0
-        if (rems.length > 0) {
-            const firstM = rems[0]
-            for (let i = 0; i < reminderPresets.length; ++i) {
-                if (reminderPresets[i].mins === firstM) {
-                    remIdx = i
-                    break
-                }
-            }
-        }
-        reminderCombo.currentIndex = remIdx
+        // Populate all reminders (preserving multiple & custom minute values)
+        editReminders = sortedUniqueReminders(ev.reminders || [])
+        reminderCombo.currentIndex = 0
 
         const cals = backend.writableCalendars
         let idx = 0
@@ -392,9 +459,7 @@ Dialog {
     }
 
     function currentRemindersValue() {
-        const idx = reminderCombo.currentIndex
-        if (idx <= 0 || idx >= reminderPresets.length) return []
-        return [reminderPresets[idx].mins]
+        return editReminders.slice()
     }
 
     function addAttendeeEmails(rawText) {
@@ -540,6 +605,13 @@ Dialog {
         implicitWidth: dlg.editMode ? 488 : 452
         spacing: 0
 
+        // Top calendar color accent bar
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 3
+            color: dlg.activeEventColor
+        }
+
         // ============================================================
         // VIEW MODE — Google Calendar inspired 2-column detail card
         // ============================================================
@@ -548,13 +620,60 @@ Dialog {
             Layout.fillWidth: true
             spacing: 0
 
-            // Top-right action toolbar (Edit / Duplicate / Delete / Close)
+            // Top bar: calendar badge on the left, Edit / Duplicate / Delete / Close on the right
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 10
-                Layout.leftMargin: 14
+                Layout.leftMargin: 18
                 Layout.rightMargin: 10
                 spacing: 4
+
+                // Calendar identity badge
+                Rectangle {
+                    visible: (dlg.currentEvent.calendarName || "") !== ""
+                    Layout.maximumWidth: 260
+                    implicitWidth: calBadgeRow.implicitWidth + 14
+                    implicitHeight: 24
+                    radius: 0
+                    color: Qt.alpha(dlg.activeEventColor, 0.14)
+                    border.width: 1
+                    border.color: Qt.alpha(dlg.activeEventColor, 0.48)
+
+                    HoverHandler { id: calBadgeHover }
+                    ToolTip.visible: calBadgeHover.hovered
+                    ToolTip.delay: 200
+                    ToolTip.text: qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
+
+                    RowLayout {
+                        id: calBadgeRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 7
+                        anchors.rightMargin: 7
+                        spacing: 6
+
+                        RenIcon {
+                            name: "calendar"
+                            iconSize: 12
+                            color: dlg.activeEventColor
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: dlg.currentEvent.calendarName || ""
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            visible: !!dlg.currentEvent.readOnly
+                            text: "· " + qsTr("Read-only")
+                            font.pixelSize: 10
+                            color: dlg.mutedColor
+                        }
+                    }
+                }
 
                 Item { Layout.fillWidth: true }
 
@@ -627,50 +746,79 @@ Dialog {
                 spacing: 14
 
                 // 1. Title + formatted Date/Time + human Recurrence
-                RowLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 4
 
-                    Item {
-                        Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 3
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
 
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 13
-                            height: 13
-                            radius: 0
-                            color: dlg.currentEvent.color || theme.accent
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 3
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 13
+                                height: 13
+                                radius: 0
+                                color: dlg.activeEventColor
+
+                                HoverHandler { id: titleSwatchHover }
+                                ToolTip.visible: titleSwatchHover.hovered && (dlg.currentEvent.calendarName || "") !== ""
+                                ToolTip.delay: 200
+                                ToolTip.text: qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: dlg.currentEvent.summary || qsTr("(Untitled)")
+                                font.pixelSize: 18
+                                font.weight: Font.DemiBold
+                                color: theme.foreground
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: backend.formatEventDateTime(dlg.currentEvent)
+                                font.pixelSize: 13
+                                color: Qt.alpha(theme.foreground, 0.80)
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
 
-                    ColumnLayout {
+                    // Recurrence row with repeat icon aligned in the left gutter
+                    RowLayout {
+                        visible: !!dlg.currentEvent.isRecurring
                         Layout.fillWidth: true
-                        spacing: 3
+                        spacing: 12
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: dlg.currentEvent.summary || qsTr("(Untitled)")
-                            font.pixelSize: 18
-                            font.weight: Font.DemiBold
-                            color: theme.foreground
-                            wrapMode: Text.Wrap
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 18
+                            Layout.alignment: Qt.AlignTop
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "repeat"
+                                iconSize: 13
+                                color: dlg.mutedColor
+                            }
                         }
 
                         Label {
                             Layout.fillWidth: true
-                            text: backend.formatEventDateTime(dlg.currentEvent)
-                            font.pixelSize: 13
-                            color: Qt.alpha(theme.foreground, 0.80)
-                            wrapMode: Text.Wrap
-                        }
-
-                        Label {
-                            visible: !!dlg.currentEvent.isRecurring
-                            Layout.fillWidth: true
-                            text: backend.describeRrule(dlg.currentEvent.rrule || "", dlg.currentEvent.startDate || "") || qsTr("Recurring")
+                            text: dlg.recurrenceLabel(dlg.currentEvent)
                             font.pixelSize: 12
                             color: dlg.mutedColor
                             wrapMode: Text.Wrap
@@ -879,7 +1027,7 @@ Dialog {
                                         Layout.preferredHeight: 22
                                         spacing: 8
 
-                                        // Colored square RSVP status badge
+                                        // Colored square RSVP status badge with tooltip
                                         Rectangle {
                                             Layout.preferredWidth: 16
                                             Layout.preferredHeight: 16
@@ -900,6 +1048,11 @@ Dialog {
                                                         ? dlg.tentativeColor
                                                         : Qt.alpha(theme.foreground, 0.28)))
 
+                                            HoverHandler { id: badgeHover }
+                                            ToolTip.visible: badgeHover.hovered
+                                            ToolTip.delay: 150
+                                            ToolTip.text: dlg.guestStatusLabel(guestRow.st)
+
                                             RenIcon {
                                                 visible: guestRow.isAccepted || guestRow.isDeclined || guestRow.isTentative
                                                 anchors.centerIn: parent
@@ -910,13 +1063,21 @@ Dialog {
                                                     : (guestRow.isDeclined ? dlg.declinedColor : dlg.tentativeColor)
                                             }
 
-                                            Rectangle {
+                                            // Pending / awaiting response: three crisp horizontal dots
+                                            Row {
                                                 visible: !guestRow.isAccepted && !guestRow.isDeclined && !guestRow.isTentative
                                                 anchors.centerIn: parent
-                                                width: 4
-                                                height: 4
-                                                radius: 0
-                                                color: dlg.mutedColor
+                                                spacing: 2
+
+                                                Repeater {
+                                                    model: 3
+                                                    delegate: Rectangle {
+                                                        width: 2
+                                                        height: 2
+                                                        radius: 0
+                                                        color: dlg.mutedColor
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -982,9 +1143,11 @@ Dialog {
                     }
                 }
 
-                // 6. Reminder
+                // 6. Reminders (supports multiple alerts)
                 RowLayout {
-                    visible: (dlg.currentEvent.reminders || []).length > 0
+                    id: remindersRow
+                    readonly property var reminderList: dlg.sortedUniqueReminders(dlg.currentEvent.reminders)
+                    visible: reminderList.length > 0
                     Layout.fillWidth: true
                     spacing: 12
 
@@ -1001,11 +1164,20 @@ Dialog {
                         }
                     }
 
-                    Label {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: dlg.describeReminders(dlg.currentEvent.reminders)
-                        font.pixelSize: 12
-                        color: Qt.alpha(theme.foreground, 0.85)
+                        spacing: 3
+
+                        Repeater {
+                            model: remindersRow.reminderList
+                            delegate: Label {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: dlg.formatReminderMinutes(modelData)
+                                font.pixelSize: 12
+                                color: Qt.alpha(theme.foreground, 0.85)
+                            }
+                        }
                     }
                 }
 
@@ -1030,23 +1202,49 @@ Dialog {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: 3
 
-                        Label {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: dlg.primaryCalendarLine()
-                            font.pixelSize: 13
-                            color: theme.foreground
-                            elide: Text.ElideRight
+                            spacing: 6
+
+                            Rectangle {
+                                visible: !dlg.hasSeparateOrganizer()
+                                Layout.preferredWidth: 8
+                                Layout.preferredHeight: 8
+                                radius: 0
+                                color: dlg.activeEventColor
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: dlg.primaryCalendarLine()
+                                font.pixelSize: 13
+                                color: theme.foreground
+                                elide: Text.ElideRight
+                            }
                         }
 
-                        Label {
+                        RowLayout {
                             visible: dlg.secondaryCalendarLine() !== ""
                             Layout.fillWidth: true
-                            text: dlg.secondaryCalendarLine()
-                            font.pixelSize: 11
-                            color: dlg.mutedColor
-                            elide: Text.ElideRight
+                            spacing: 6
+
+                            Rectangle {
+                                visible: dlg.hasSeparateOrganizer()
+                                Layout.preferredWidth: 7
+                                Layout.preferredHeight: 7
+                                radius: 0
+                                color: dlg.activeEventColor
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: dlg.secondaryCalendarLine()
+                                font.pixelSize: 11
+                                color: dlg.mutedColor
+                                elide: Text.ElideRight
+                            }
                         }
                     }
                 }
@@ -1197,12 +1395,7 @@ Dialog {
                                 width: 13
                                 height: 13
                                 radius: 0
-                                color: {
-                                    const cals = backend.writableCalendars
-                                    if (calCombo.currentIndex >= 0 && calCombo.currentIndex < cals.length)
-                                        return cals[calCombo.currentIndex].color || theme.accent
-                                    return dlg.currentEvent.color || theme.accent
-                                }
+                                color: dlg.activeEventColor
                             }
                         }
 
@@ -1644,6 +1837,11 @@ Dialog {
                                                     : (chip.st === "declined"
                                                         ? dlg.declinedColor
                                                         : (chip.st === "tentative" ? dlg.tentativeColor : dlg.mutedColor))
+
+                                                HoverHandler { id: chipStatusHover }
+                                                ToolTip.visible: chipStatusHover.hovered
+                                                ToolTip.delay: 150
+                                                ToolTip.text: dlg.guestStatusLabel(chip.st)
                                             }
 
                                             Label {
@@ -1672,7 +1870,7 @@ Dialog {
                         }
                     }
 
-                    // 6. Reminder
+                    // 6. Reminders (supports multiple alerts)
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 12
@@ -1680,6 +1878,7 @@ Dialog {
                         Item {
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignTop
 
                             RenIcon {
                                 anchors.centerIn: parent
@@ -1689,19 +1888,76 @@ Dialog {
                             }
                         }
 
-                        ComboBox {
-                            id: reminderCombo
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 32
-                            font.pixelSize: 12
-                            model: dlg.reminderPresets
-                            textRole: "label"
-                            Material.roundedScale: Material.NotRounded
-                            background: Rectangle {
-                                radius: 0
-                                color: Qt.alpha(theme.foreground, 0.05)
-                                border.width: 1
-                                border.color: dlg.borderColor
+                            spacing: 6
+
+                            Flow {
+                                visible: dlg.editReminders.length > 0
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Repeater {
+                                    model: dlg.editReminders
+                                    delegate: Rectangle {
+                                        id: remChip
+                                        required property int modelData
+                                        height: 24
+                                        width: remChipRow.implicitWidth + 12
+                                        radius: 0
+                                        color: dlg.surfaceBg
+                                        border.color: dlg.borderColor
+                                        border.width: 1
+
+                                        RowLayout {
+                                            id: remChipRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+
+                                            Label {
+                                                text: dlg.formatReminderMinutes(remChip.modelData)
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                            }
+
+                                            MouseArea {
+                                                Layout.preferredWidth: 14
+                                                Layout.preferredHeight: 14
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: dlg.removeEditReminder(remChip.modelData)
+
+                                                RenIcon {
+                                                    anchors.centerIn: parent
+                                                    name: "close"
+                                                    iconSize: 10
+                                                    color: dlg.mutedColor
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            ComboBox {
+                                id: reminderCombo
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                font.pixelSize: 12
+                                model: dlg.reminderPresets
+                                textRole: "label"
+                                Material.roundedScale: Material.NotRounded
+                                onActivated: function(idx) {
+                                    if (idx > 0 && idx < dlg.reminderPresets.length) {
+                                        dlg.addEditReminder(dlg.reminderPresets[idx].mins)
+                                    }
+                                    currentIndex = 0
+                                }
+                                background: Rectangle {
+                                    radius: 0
+                                    color: Qt.alpha(theme.foreground, 0.05)
+                                    border.width: 1
+                                    border.color: dlg.borderColor
+                                }
                             }
                         }
                     }
