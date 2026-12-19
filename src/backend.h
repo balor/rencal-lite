@@ -142,6 +142,10 @@ public:
     Q_INVOKABLE void onMonthScrollChanged(const QString &centerDateIso);
     Q_INVOKABLE QVariantList yearMonths(int year) const;
     Q_INVOKABLE QVariantMap parseQuickAdd(const QString &text, const QString &refDateIso = {}) const;
+    Q_INVOKABLE QString formatEventDateTime(const QVariantMap &ev) const;
+    Q_INVOKABLE QString describeRrule(const QString &rrule, const QString &startDateIso = {}) const;
+    Q_INVOKABLE QVariantMap parseRruleForEditor(const QString &rrule, const QString &startDateIso = {}) const;
+    Q_INVOKABLE QString buildRruleFromEditor(const QVariantMap &spec) const;
     Q_INVOKABLE QString formatMinutes(int minutes) const;
 
     Q_INVOKABLE void createEvent(const QVariantMap &input);

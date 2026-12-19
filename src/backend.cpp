@@ -2090,3 +2090,348 @@ void Backend::openExternalUrl(const QString &url) {
     if (!url.isEmpty())
         QDesktopServices::openUrl(QUrl(url));
 }
+
+namespace {
+
+int rruleDayCodeToQtDow(const QString &code) {
+    const QString c = code.right(2).toUpper();
+    if (c == QStringLiteral("MO")) return 1;
+    if (c == QStringLiteral("TU")) return 2;
+    if (c == QStringLiteral("WE")) return 3;
+    if (c == QStringLiteral("TH")) return 4;
+    if (c == QStringLiteral("FR")) return 5;
+    if (c == QStringLiteral("SA")) return 6;
+    if (c == QStringLiteral("SU")) return 7;
+    return 0;
+}
+
+QString qtDowToRruleDayCode(int dow) {
+    switch (dow) {
+    case 1: return QStringLiteral("MO");
+    case 2: return QStringLiteral("TU");
+    case 3: return QStringLiteral("WE");
+    case 4: return QStringLiteral("TH");
+    case 5: return QStringLiteral("FR");
+    case 6: return QStringLiteral("SA");
+    case 7: return QStringLiteral("SU");
+    default: return QStringLiteral("MO");
+    }
+}
+
+QHash<QString, QString> splitRruleParts(const QString &rrule) {
+    QHash<QString, QString> parts;
+    QString clean = rrule.trimmed();
+    if (clean.startsWith(QStringLiteral("RRULE:"), Qt::CaseInsensitive))
+        clean = clean.mid(6);
+    for (const QString &token : clean.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const int eq = token.indexOf(QLatin1Char('='));
+        if (eq > 0)
+            parts.insert(token.left(eq).trimmed().toUpper(), token.mid(eq + 1).trimmed());
+    }
+    return parts;
+}
+
+QDate parseRruleUntil(const QString &raw) {
+    const QString digits = raw.left(8);
+    if (digits.size() == 8) {
+        const QDate d = QDate::fromString(digits, QStringLiteral("yyyyMMdd"));
+        if (d.isValid())
+            return d;
+    }
+    return QDate::fromString(raw.left(10), Qt::ISODate);
+}
+
+QString formatOrdinal(int n) {
+    if (n == -1)
+        return QStringLiteral("last");
+    const int absN = std::abs(n);
+    const int mod100 = absN % 100;
+    QString suffix = QStringLiteral("th");
+    if (mod100 < 11 || mod100 > 13) {
+        if (absN % 10 == 1) suffix = QStringLiteral("st");
+        else if (absN % 10 == 2) suffix = QStringLiteral("nd");
+        else if (absN % 10 == 3) suffix = QStringLiteral("rd");
+    }
+    return QString::number(absN) + suffix;
+}
+
+} // namespace
+
+QString Backend::formatEventDateTime(const QVariantMap &ev) const {
+    const QLocale loc;
+    const QDate sd = QDate::fromString(ev.value("startDate").toString(), Qt::ISODate);
+    const QDate ed = QDate::fromString(ev.value("endDate").toString(), Qt::ISODate);
+    const bool isAllDay = ev.value("isAllDay").toBool();
+    const int currentYear = QDate::currentDate().year();
+
+    auto formatDateLong = [&](const QDate &d) {
+        if (!d.isValid())
+            return QString();
+        const QString fmt = (d.year() == currentYear)
+            ? QStringLiteral("dddd, MMMM d")
+            : QStringLiteral("dddd, MMMM d, yyyy");
+        return loc.toString(d, fmt);
+    };
+    auto formatDateShort = [&](const QDate &d) {
+        if (!d.isValid())
+            return QString();
+        const QString fmt = (d.year() == currentYear)
+            ? QStringLiteral("MMM d")
+            : QStringLiteral("MMM d, yyyy");
+        return loc.toString(d, fmt);
+    };
+
+    if (!sd.isValid())
+        return ev.value("startDate").toString();
+
+    const QDate effectiveEnd = ed.isValid() ? ed : sd;
+    if (isAllDay) {
+        if (sd == effectiveEnd)
+            return QStringLiteral("%1 · %2").arg(formatDateLong(sd), tr("All day"));
+        return QStringLiteral("%1 – %2 · %3")
+            .arg(formatDateShort(sd), formatDateShort(effectiveEnd), tr("All day"));
+    }
+
+    const QString st = ev.value("startTimeLabel").toString();
+    const QString et = ev.value("endTimeLabel").toString();
+    const QString tz = ev.value("tzid").toString();
+    const QString tzSuffix = (!tz.isEmpty() && tz != m_viewerTzid)
+        ? QStringLiteral(" (%1)").arg(tz)
+        : QString();
+
+    if (sd == effectiveEnd) {
+        return QStringLiteral("%1 · %2 – %3%4")
+            .arg(formatDateLong(sd), st, et, tzSuffix);
+    }
+    return QStringLiteral("%1, %2 – %3, %4%5")
+        .arg(formatDateShort(sd), st, formatDateShort(effectiveEnd), et, tzSuffix);
+}
+
+QString Backend::describeRrule(const QString &rrule, const QString &startDateIso) const {
+    const QHash<QString, QString> parts = splitRruleParts(rrule);
+    const QString freq = parts.value(QStringLiteral("FREQ")).toUpper();
+    if (freq.isEmpty())
+        return {};
+
+    const QLocale loc;
+    const QDate refDate = QDate::fromString(startDateIso, Qt::ISODate);
+    const int interval = std::max(1, parts.value(QStringLiteral("INTERVAL"), QStringLiteral("1")).toInt());
+    const QString byDayRaw = parts.value(QStringLiteral("BYDAY"));
+    const QString byMonthDayRaw = parts.value(QStringLiteral("BYMONTHDAY"));
+
+    QString base;
+    if (freq == QStringLiteral("DAILY")) {
+        base = (interval == 1) ? tr("Daily") : tr("Every %1 days").arg(interval);
+    } else if (freq == QStringLiteral("WEEKLY")) {
+        QStringList dayCodes = byDayRaw.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        QStringList normCodes;
+        for (const QString &c : dayCodes)
+            normCodes.append(c.trimmed().right(2).toUpper());
+
+        const QSet<QString> codeSet(normCodes.begin(), normCodes.end());
+        static const QSet<QString> kWeekdays = {
+            QStringLiteral("MO"), QStringLiteral("TU"), QStringLiteral("WE"),
+            QStringLiteral("TH"), QStringLiteral("FR")
+        };
+
+        if (interval == 1 && codeSet == kWeekdays && normCodes.size() == 5) {
+            base = tr("Every weekday (Mon–Fri)");
+        } else {
+            QStringList dayNames;
+            if (!normCodes.isEmpty()) {
+                for (const QString &c : normCodes) {
+                    const int dow = rruleDayCodeToQtDow(c);
+                    if (dow > 0) {
+                        dayNames.append(loc.dayName(
+                            dow,
+                            normCodes.size() == 1 ? QLocale::LongFormat : QLocale::ShortFormat));
+                    }
+                }
+            } else if (refDate.isValid()) {
+                dayNames.append(loc.dayName(refDate.dayOfWeek(), QLocale::LongFormat));
+            }
+
+            if (interval == 1) {
+                base = dayNames.isEmpty()
+                    ? tr("Weekly")
+                    : tr("Weekly on %1").arg(dayNames.join(QStringLiteral(", ")));
+            } else {
+                base = dayNames.isEmpty()
+                    ? tr("Every %1 weeks").arg(interval)
+                    : tr("Every %1 weeks on %2").arg(interval).arg(dayNames.join(QStringLiteral(", ")));
+            }
+        }
+    } else if (freq == QStringLiteral("MONTHLY")) {
+        QString detail;
+        if (!byDayRaw.isEmpty()) {
+            const QString tok = byDayRaw.split(QLatin1Char(',')).first().trimmed().toUpper();
+            const int dow = rruleDayCodeToQtDow(tok);
+            const QString numStr = tok.left(tok.size() - 2);
+            if (dow > 0) {
+                const QString dayName = loc.dayName(dow, QLocale::LongFormat);
+                if (!numStr.isEmpty())
+                    detail = tr("on the %1 %2").arg(formatOrdinal(numStr.toInt()), dayName);
+                else
+                    detail = tr("on %1").arg(dayName);
+            }
+        } else if (!byMonthDayRaw.isEmpty()) {
+            detail = tr("on day %1").arg(byMonthDayRaw.split(QLatin1Char(',')).first().trimmed());
+        } else if (refDate.isValid()) {
+            detail = tr("on day %1").arg(refDate.day());
+        }
+
+        if (interval == 1)
+            base = detail.isEmpty() ? tr("Monthly") : tr("Monthly %1").arg(detail);
+        else
+            base = detail.isEmpty()
+                ? tr("Every %1 months").arg(interval)
+                : tr("Every %1 months %2").arg(interval).arg(detail);
+    } else if (freq == QStringLiteral("YEARLY")) {
+        QString detail;
+        if (refDate.isValid()) {
+            detail = tr("on %1").arg(loc.toString(refDate, QStringLiteral("MMMM d")));
+        }
+        if (interval == 1)
+            base = detail.isEmpty() ? tr("Annually") : tr("Annually %1").arg(detail);
+        else
+            base = detail.isEmpty()
+                ? tr("Every %1 years").arg(interval)
+                : tr("Every %1 years %2").arg(interval).arg(detail);
+    } else {
+        base = tr("Recurring");
+    }
+
+    if (parts.contains(QStringLiteral("COUNT"))) {
+        const int count = parts.value(QStringLiteral("COUNT")).toInt();
+        if (count > 0)
+            base += tr(", %1 times").arg(count);
+    } else if (parts.contains(QStringLiteral("UNTIL"))) {
+        const QDate until = parseRruleUntil(parts.value(QStringLiteral("UNTIL")));
+        if (until.isValid())
+            base += tr(", until %1").arg(loc.toString(until, QStringLiteral("MMM d, yyyy")));
+    }
+
+    return base;
+}
+
+QVariantMap Backend::parseRruleForEditor(const QString &rrule, const QString &startDateIso) const {
+    const QDate refDate = QDate::fromString(startDateIso, Qt::ISODate);
+    const QString refDayCode = refDate.isValid()
+        ? qtDowToRruleDayCode(refDate.dayOfWeek())
+        : qtDowToRruleDayCode(QDate::currentDate().dayOfWeek());
+
+    const QHash<QString, QString> parts = splitRruleParts(rrule);
+    const QString freq = parts.value(QStringLiteral("FREQ")).toUpper();
+    if (freq.isEmpty()) {
+        return {
+            {"preset", QStringLiteral("none")},
+            {"freq", QStringLiteral("WEEKLY")},
+            {"interval", 1},
+            {"byDays", QStringList{refDayCode}},
+            {"endMode", QStringLiteral("never")},
+            {"untilDate", QString()},
+            {"count", 10},
+        };
+    }
+
+    const int interval = std::max(1, parts.value(QStringLiteral("INTERVAL"), QStringLiteral("1")).toInt());
+    QStringList byDays;
+    if (parts.contains(QStringLiteral("BYDAY"))) {
+        for (const QString &tok : parts.value(QStringLiteral("BYDAY")).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QString code = tok.trimmed().right(2).toUpper();
+            if (rruleDayCodeToQtDow(code) > 0 && !byDays.contains(code))
+                byDays.append(code);
+        }
+    }
+    if (byDays.isEmpty() && freq == QStringLiteral("WEEKLY"))
+        byDays.append(refDayCode);
+
+    QString endMode = QStringLiteral("never");
+    QString untilDate;
+    int count = 10;
+    if (parts.contains(QStringLiteral("COUNT"))) {
+        endMode = QStringLiteral("count");
+        count = std::max(1, parts.value(QStringLiteral("COUNT")).toInt());
+    } else if (parts.contains(QStringLiteral("UNTIL"))) {
+        const QDate d = parseRruleUntil(parts.value(QStringLiteral("UNTIL")));
+        if (d.isValid()) {
+            endMode = QStringLiteral("until");
+            untilDate = d.toString(Qt::ISODate);
+        }
+    }
+
+    const bool simpleEnd = (endMode == QStringLiteral("never"));
+    const QSet<QString> daySet(byDays.begin(), byDays.end());
+    static const QSet<QString> kWeekdays = {
+        QStringLiteral("MO"), QStringLiteral("TU"), QStringLiteral("WE"),
+        QStringLiteral("TH"), QStringLiteral("FR")
+    };
+
+    QString preset = QStringLiteral("custom");
+    if (interval == 1 && simpleEnd) {
+        if (freq == QStringLiteral("DAILY") && !parts.contains(QStringLiteral("BYDAY"))) {
+            preset = QStringLiteral("daily");
+        } else if (freq == QStringLiteral("WEEKLY")) {
+            if (daySet == kWeekdays && byDays.size() == 5)
+                preset = QStringLiteral("weekdays");
+            else if (byDays.size() == 1 && byDays.first() == refDayCode)
+                preset = QStringLiteral("weekly");
+        } else if (freq == QStringLiteral("MONTHLY") && !parts.contains(QStringLiteral("BYDAY"))) {
+            preset = QStringLiteral("monthly");
+        } else if (freq == QStringLiteral("YEARLY") && !parts.contains(QStringLiteral("BYDAY"))) {
+            preset = QStringLiteral("yearly");
+        }
+    }
+
+    return {
+        {"preset", preset},
+        {"freq", freq},
+        {"interval", interval},
+        {"byDays", byDays},
+        {"endMode", endMode},
+        {"untilDate", untilDate},
+        {"count", count},
+    };
+}
+
+QString Backend::buildRruleFromEditor(const QVariantMap &spec) const {
+    const QString freq = spec.value("freq").toString().trimmed().toUpper();
+    if (freq != QStringLiteral("DAILY") && freq != QStringLiteral("WEEKLY")
+        && freq != QStringLiteral("MONTHLY") && freq != QStringLiteral("YEARLY")) {
+        return {};
+    }
+
+    QStringList parts;
+    parts.append(QStringLiteral("FREQ=%1").arg(freq));
+
+    const int interval = std::max(1, spec.value("interval", 1).toInt());
+    if (interval > 1)
+        parts.append(QStringLiteral("INTERVAL=%1").arg(interval));
+
+    if (freq == QStringLiteral("WEEKLY")) {
+        const QStringList rawDays = spec.value("byDays").toStringList();
+        static const QStringList kCanonicalOrder = {
+            QStringLiteral("MO"), QStringLiteral("TU"), QStringLiteral("WE"),
+            QStringLiteral("TH"), QStringLiteral("FR"), QStringLiteral("SA"), QStringLiteral("SU")
+        };
+        QStringList ordered;
+        for (const QString &d : kCanonicalOrder) {
+            if (rawDays.contains(d, Qt::CaseInsensitive))
+                ordered.append(d);
+        }
+        if (!ordered.isEmpty())
+            parts.append(QStringLiteral("BYDAY=%1").arg(ordered.join(QLatin1Char(','))));
+    }
+
+    const QString endMode = spec.value("endMode").toString();
+    if (endMode == QStringLiteral("count")) {
+        const int count = std::max(1, spec.value("count", 1).toInt());
+        parts.append(QStringLiteral("COUNT=%1").arg(count));
+    } else if (endMode == QStringLiteral("until")) {
+        const QDate d = QDate::fromString(spec.value("untilDate").toString().trimmed(), Qt::ISODate);
+        if (d.isValid())
+            parts.append(QStringLiteral("UNTIL=%1T235959Z").arg(d.toString(QStringLiteral("yyyyMMdd"))));
+    }
+
+    return parts.join(QLatin1Char(';'));
+}

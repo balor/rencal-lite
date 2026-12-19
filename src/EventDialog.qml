@@ -9,7 +9,7 @@ Dialog {
     anchors.centerIn: Overlay.overlay
     modal: true
     focus: true
-    padding: 18
+    padding: 0
     header: null
     footer: null
     Material.roundedScale: Material.NotRounded
@@ -20,18 +20,42 @@ Dialog {
     property string pendingScopeAction: "" // "save" | "delete"
     property var pendingSavePayload: ({})
 
-    readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
-    readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
-    readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.04))
+    // Structured recurrence editor state (no raw RRULE exposed to user)
+    property string recFreq: "WEEKLY"
+    property int recInterval: 1
+    property var recByDays: ["MO"]
+    property string recEndMode: "never" // "never" | "until" | "count"
+    property string recUntilDate: ""
+    property int recCount: 10
+    property var editAttendees: []
+    property bool copiedConfLink: false
+    property bool copiedLocation: false
+    property bool copiedGuests: false
 
-    readonly property var rrulePresets: [
-        { label: qsTr("Does not repeat"), value: "" },
-        { label: qsTr("Daily"), value: "FREQ=DAILY" },
-        { label: qsTr("Weekdays"), value: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" },
-        { label: qsTr("Weekly"), value: "FREQ=WEEKLY" },
-        { label: qsTr("Monthly"), value: "FREQ=MONTHLY" },
-        { label: qsTr("Yearly"), value: "FREQ=YEARLY" },
-        { label: qsTr("Custom"), value: "__custom__" }
+    readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
+    readonly property color mutedColor: Qt.alpha(theme.foreground, 0.58)
+    readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.04))
+    readonly property color surfaceBg: Qt.alpha(theme.foreground, 0.04)
+    readonly property color acceptedColor: theme.colors.green || "#98bb6c"
+    readonly property color declinedColor: theme.colors.red || "#e46876"
+    readonly property color tentativeColor: theme.colors.yellow || "#e6c384"
+    readonly property color meetColor: theme.colors.blue || theme.accent
+
+    readonly property var weekDayButtons: [
+        { code: "MO", label: "M" },
+        { code: "TU", label: "T" },
+        { code: "WE", label: "W" },
+        { code: "TH", label: "T" },
+        { code: "FR", label: "F" },
+        { code: "SA", label: "S" },
+        { code: "SU", label: "S" }
+    ]
+
+    readonly property var customFreqOptions: [
+        { code: "DAILY", label: qsTr("day(s)") },
+        { code: "WEEKLY", label: qsTr("week(s)") },
+        { code: "MONTHLY", label: qsTr("month(s)") },
+        { code: "YEARLY", label: qsTr("year(s)") }
     ]
 
     readonly property var reminderPresets: [
@@ -45,6 +69,94 @@ Dialog {
         { label: qsTr("1 day before"), mins: 1440 }
     ]
 
+    // Dynamic human-readable recurrence presets tied to the selected start date
+    property var rrulePresets: buildRrulePresets(startDateField.text || backend.activeDateKey)
+
+    function isoToRruleDayCode(isoDate) {
+        const d = new Date((isoDate || backend.activeDateKey) + "T12:00:00")
+        if (isNaN(d.getTime())) return "MO"
+        const codes = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+        return codes[d.getDay()] || "MO"
+    }
+
+    function buildRrulePresets(isoDate) {
+        const ref = isoDate || backend.activeDateKey
+        const dayCode = isoToRruleDayCode(ref)
+        return [
+            { id: "none", label: qsTr("Does not repeat"), value: "" },
+            { id: "daily", label: backend.describeRrule("FREQ=DAILY", ref) || qsTr("Daily"), value: "FREQ=DAILY" },
+            { id: "weekly", label: backend.describeRrule("FREQ=WEEKLY;BYDAY=" + dayCode, ref) || qsTr("Weekly"), value: "FREQ=WEEKLY;BYDAY=" + dayCode },
+            { id: "weekdays", label: backend.describeRrule("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", ref) || qsTr("Every weekday (Mon–Fri)"), value: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" },
+            { id: "monthly", label: backend.describeRrule("FREQ=MONTHLY", ref) || qsTr("Monthly"), value: "FREQ=MONTHLY" },
+            { id: "yearly", label: backend.describeRrule("FREQ=YEARLY", ref) || qsTr("Annually"), value: "FREQ=YEARLY" },
+            { id: "custom", label: qsTr("Custom..."), value: "__custom__" }
+        ]
+    }
+
+    function conferenceButtonLabel(url) {
+        const u = (url || "").toLowerCase()
+        if (u.indexOf("meet.google.com") >= 0) return qsTr("Join with Google Meet")
+        if (u.indexOf("zoom.us") >= 0) return qsTr("Join Zoom meeting")
+        if (u.indexOf("teams.microsoft.com") >= 0 || u.indexOf("teams.live.com") >= 0) return qsTr("Join Teams meeting")
+        return qsTr("Join meeting")
+    }
+
+    function shortUrl(url) {
+        return (url || "").replace(/^https?:\/\//i, "").replace(/\/$/, "")
+    }
+
+    function guestSummaryText(attendees) {
+        if (!attendees || attendees.length === 0) return ""
+        let yes = 0, no = 0, maybe = 0, pending = 0
+        for (let i = 0; i < attendees.length; ++i) {
+            const st = (attendees[i].status || "").toLowerCase()
+            if (st === "accepted") yes++
+            else if (st === "declined") no++
+            else if (st === "tentative") maybe++
+            else pending++
+        }
+        const parts = []
+        if (yes > 0) parts.push(qsTr("%1 yes").arg(yes))
+        if (maybe > 0) parts.push(qsTr("%1 maybe").arg(maybe))
+        if (no > 0) parts.push(qsTr("%1 no").arg(no))
+        if (pending > 0) parts.push(qsTr("%1 awaiting").arg(pending))
+        return parts.join(" · ")
+    }
+
+    function isGroupOrRoomEmail(email) {
+        const e = (email || "").toLowerCase()
+        return e.indexOf("@group.calendar.google.com") >= 0 || e.indexOf("@resource.calendar.google.com") >= 0
+    }
+
+    function primaryCalendarLine() {
+        const orgName = (currentEvent.organizerName || "").trim()
+        const calName = (currentEvent.calendarName || "").trim()
+        if (orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase())
+            return orgName
+        return calName
+    }
+
+    function secondaryCalendarLine() {
+        const orgName = (currentEvent.organizerName || "").trim()
+        const orgEmail = (currentEvent.organizerEmail || "").trim()
+        const calName = (currentEvent.calendarName || "").trim()
+        if (orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase())
+            return calName
+        if (orgEmail !== "" && !isGroupOrRoomEmail(orgEmail) && orgEmail.toLowerCase() !== calName.toLowerCase())
+            return qsTr("Organized by %1").arg(orgEmail)
+        return ""
+    }
+
+    Timer {
+        id: copyResetTimer
+        interval: 1500
+        onTriggered: {
+            dlg.copiedConfLink = false
+            dlg.copiedLocation = false
+            dlg.copiedGuests = false
+        }
+    }
+
     background: Rectangle {
         color: dlg.popoverBg
         border.color: dlg.borderColor
@@ -53,13 +165,16 @@ Dialog {
     }
 
     Overlay.modal: Rectangle {
-        color: Qt.rgba(0, 0, 0, 0.5)
+        color: Qt.rgba(0, 0, 0, 0.52)
     }
 
     function openForView(ev) {
         currentEvent = ev || ({})
         isCreating = false
         editMode = false
+        copiedConfLink = false
+        copiedLocation = false
+        copiedGuests = false
         populateFields(ev)
         open()
     }
@@ -76,8 +191,13 @@ Dialog {
     function openForCreate(dateKey, startMinutes, isAllDay, endDateKey, endMinutes, initialTitle) {
         const cals = backend.writableCalendars
         let defaultSlug = cals.length > 0 ? cals[0].slug : ""
+        let defaultColor = cals.length > 0 ? cals[0].color : theme.accent
         for (let i = 0; i < cals.length; ++i) {
-            if (cals[i].isDefault) { defaultSlug = cals[i].slug; break }
+            if (cals[i].isDefault) {
+                defaultSlug = cals[i].slug
+                defaultColor = cals[i].color
+                break
+            }
         }
         const sMin = startMinutes >= 0 ? startMinutes : 9 * 60
         const eMin = (endMinutes !== undefined && endMinutes > sMin)
@@ -89,6 +209,7 @@ Dialog {
             id: "",
             uid: "",
             calendarSlug: defaultSlug,
+            color: defaultColor,
             summary: initialTitle || "",
             description: "",
             location: "",
@@ -156,19 +277,6 @@ Dialog {
         return h * 60 + m
     }
 
-    function describeRrule(rule) {
-        if (!rule) return ""
-        for (let i = 0; i < rrulePresets.length; ++i) {
-            if (rrulePresets[i].value === rule)
-                return rrulePresets[i].label
-        }
-        if (rule.indexOf("FREQ=DAILY") === 0) return qsTr("Daily") + " (" + rule + ")"
-        if (rule.indexOf("FREQ=WEEKLY") === 0) return qsTr("Weekly") + " (" + rule + ")"
-        if (rule.indexOf("FREQ=MONTHLY") === 0) return qsTr("Monthly") + " (" + rule + ")"
-        if (rule.indexOf("FREQ=YEARLY") === 0) return qsTr("Yearly") + " (" + rule + ")"
-        return rule
-    }
-
     function describeReminders(list) {
         if (!list || list.length === 0) return ""
         const m = list[0]
@@ -191,33 +299,47 @@ Dialog {
         descArea.text = ev.description || ""
         tzField.text = ev.tzid || backend.viewerTzid || ""
 
+        // Populate structured attendees chips
         const atts = ev.attendees || []
-        const emails = []
+        const list = []
         for (let i = 0; i < atts.length; ++i) {
-            if (atts[i].email) emails.push(atts[i].email)
+            if (atts[i].email) {
+                list.push({
+                    email: atts[i].email,
+                    name: atts[i].name || "",
+                    status: atts[i].status || "needs-action"
+                })
+            }
         }
-        attendeesField.text = emails.join(", ")
+        editAttendees = list
+        attendeesField.text = ""
 
-        // Populate recurrence preset
-        const rule = ev.rrule || ""
+        // Populate structured recurrence editor
+        rrulePresets = buildRrulePresets(startDateField.text)
+        const parsedRec = backend.parseRruleForEditor(ev.rrule || "", startDateField.text)
+        recFreq = parsedRec.freq || "WEEKLY"
+        recInterval = parsedRec.interval || 1
+        recByDays = parsedRec.byDays && parsedRec.byDays.length > 0 ? parsedRec.byDays : [isoToRruleDayCode(startDateField.text)]
+        recEndMode = parsedRec.endMode || "never"
+        recUntilDate = parsedRec.untilDate || ""
+        recCount = parsedRec.count || 10
+        recIntervalField.text = String(recInterval)
+        recUntilField.text = recUntilDate
+        recCountField.text = String(recCount)
+
+        for (let f = 0; f < customFreqOptions.length; ++f) {
+            if (customFreqOptions[f].code === recFreq) {
+                customFreqCombo.currentIndex = f
+                break
+            }
+        }
+
         let ruleIdx = 0
-        if (rule !== "") {
-            let matched = false
-            for (let i = 0; i < rrulePresets.length; ++i) {
-                if (rrulePresets[i].value === rule) {
-                    ruleIdx = i
-                    matched = true
-                    break
-                }
+        for (let i = 0; i < rrulePresets.length; ++i) {
+            if (rrulePresets[i].id === parsedRec.preset) {
+                ruleIdx = i
+                break
             }
-            if (!matched) {
-                ruleIdx = rrulePresets.length - 1 // Custom
-                customRruleField.text = rule
-            } else {
-                customRruleField.text = ""
-            }
-        } else {
-            customRruleField.text = ""
         }
         rruleCombo.currentIndex = ruleIdx
 
@@ -243,12 +365,30 @@ Dialog {
         calCombo.currentIndex = idx
     }
 
+    function toggleRecDay(code) {
+        const next = recByDays.slice()
+        const idx = next.indexOf(code)
+        if (idx >= 0) {
+            if (next.length > 1) next.splice(idx, 1)
+        } else {
+            next.push(code)
+        }
+        recByDays = next
+    }
+
     function currentRruleValue() {
         const idx = rruleCombo.currentIndex
         if (idx < 0 || idx >= rrulePresets.length) return ""
-        const val = rrulePresets[idx].value
-        if (val === "__custom__") return customRruleField.text.trim()
-        return val
+        const preset = rrulePresets[idx]
+        if (preset.value !== "__custom__") return preset.value
+        return backend.buildRruleFromEditor({
+            freq: recFreq,
+            interval: Math.max(1, parseInt(recIntervalField.text, 10) || recInterval || 1),
+            byDays: recByDays,
+            endMode: recEndMode,
+            untilDate: recUntilField.text.trim(),
+            count: Math.max(1, parseInt(recCountField.text, 10) || recCount || 1)
+        })
     }
 
     function currentRemindersValue() {
@@ -257,37 +397,64 @@ Dialog {
         return [reminderPresets[idx].mins]
     }
 
-    function parseAttendeesList() {
-        const raw = attendeesField.text.split(/[,;\s]+/)
-        const out = []
-        for (let i = 0; i < raw.length; ++i) {
-            const e = raw[i].trim()
-            if (e !== "" && e.indexOf("@") > 0)
-                out.push(e)
+    function addAttendeeEmails(rawText) {
+        const parts = (rawText || "").split(/[,;\s]+/)
+        const next = editAttendees.slice()
+        let added = false
+        for (let i = 0; i < parts.length; ++i) {
+            const e = parts[i].trim()
+            if (e === "" || e.indexOf("@") <= 0) continue
+            let exists = false
+            for (let j = 0; j < next.length; ++j) {
+                if (next[j].email.toLowerCase() === e.toLowerCase()) {
+                    exists = true
+                    break
+                }
+            }
+            if (!exists) {
+                next.push({ email: e, name: "", status: "needs-action" })
+                added = true
+            }
         }
+        if (added) editAttendees = next
+    }
+
+    function removeAttendee(email) {
+        const next = []
+        for (let i = 0; i < editAttendees.length; ++i) {
+            if (editAttendees[i].email.toLowerCase() !== email.toLowerCase())
+                next.push(editAttendees[i])
+        }
+        editAttendees = next
+    }
+
+    function collectAttendeesEmails() {
+        if (attendeesField.text.trim() !== "")
+            addAttendeeEmails(attendeesField.text)
+        const out = []
+        for (let i = 0; i < editAttendees.length; ++i)
+            out.push(editAttendees[i].email)
         return out
     }
 
     function contactSuggestions() {
-        const text = attendeesField.text
-        const parts = text.split(",")
-        const last = parts[parts.length - 1].trim().toLowerCase()
+        const last = attendeesField.text.trim().toLowerCase()
         if (last.length < 2) return []
         const all = backend.knownContacts || []
         const hits = []
         for (let i = 0; i < all.length && hits.length < 4; ++i) {
             const c = all[i]
-            if (c.toLowerCase().indexOf(last) >= 0 && text.toLowerCase().indexOf(c.toLowerCase()) < 0)
-                hits.push(c)
+            if (c.toLowerCase().indexOf(last) < 0) continue
+            let already = false
+            for (let j = 0; j < editAttendees.length; ++j) {
+                if (editAttendees[j].email.toLowerCase() === c.toLowerCase()) {
+                    already = true
+                    break
+                }
+            }
+            if (!already) hits.push(c)
         }
         return hits
-    }
-
-    function appendSuggestedContact(email) {
-        const parts = attendeesField.text.split(",")
-        parts[parts.length - 1] = " " + email
-        attendeesField.text = parts.map(function(p) { return p.trim() }).filter(function(p) { return p !== "" }).join(", ") + ", "
-        attendeesField.forceActiveFocus()
     }
 
     function buildSavePayload() {
@@ -310,7 +477,7 @@ Dialog {
             startMinutes: parseMins(startTimeField.text, 540),
             endMinutes: parseMins(endTimeField.text, 600),
             rrule: currentRruleValue(),
-            attendees: parseAttendeesList(),
+            attendees: collectAttendeesEmails(),
             reminders: currentRemindersValue(),
             tzid: tzField.text.trim()
         }
@@ -370,112 +537,536 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        implicitWidth: 440
-        spacing: 12
+        implicitWidth: dlg.editMode ? 488 : 452
+        spacing: 0
 
-        // VIEW MODE
+        // ============================================================
+        // VIEW MODE — Google Calendar inspired 2-column detail card
+        // ============================================================
         ColumnLayout {
             visible: !dlg.editMode
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 0
 
+            // Top-right action toolbar (Edit / Duplicate / Delete / Close)
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                Layout.topMargin: 10
+                Layout.leftMargin: 14
+                Layout.rightMargin: 10
+                spacing: 4
 
-                Rectangle {
-                    Layout.preferredWidth: 10
-                    Layout.preferredHeight: 10
-                    radius: 0
-                    color: dlg.currentEvent.color || theme.accent
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    visible: !dlg.currentEvent.readOnly
+                    iconName: "edit"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Edit")
+                    onClicked: {
+                        dlg.editMode = true
+                        summaryField.forceActiveFocus()
+                    }
                 }
 
-                Label {
+                RenButton {
+                    visible: !dlg.currentEvent.readOnly && (dlg.currentEvent.key || "") !== ""
+                    iconName: "duplicate"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Duplicate")
+                    onClicked: {
+                        const k = dlg.currentEvent.key
+                        dlg.close()
+                        backend.duplicateEvent(k)
+                    }
+                }
+
+                RenButton {
+                    visible: !dlg.currentEvent.readOnly
+                    iconName: "trash"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Delete")
+                    onClicked: dlg.requestDelete()
+                }
+
+                RenButton {
+                    iconName: "close"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Close")
+                    onClicked: dlg.close()
+                }
+            }
+
+            // Detail rows body
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 4
+                Layout.bottomMargin: 16
+                spacing: 14
+
+                // 1. Title + formatted Date/Time + human Recurrence
+                RowLayout {
                     Layout.fillWidth: true
-                    text: dlg.currentEvent.calendarName || ""
-                    font.pixelSize: 12
-                    color: dlg.mutedColor
-                    elide: Text.ElideRight
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 3
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 13
+                            height: 13
+                            radius: 0
+                            color: dlg.currentEvent.color || theme.accent
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: dlg.currentEvent.summary || qsTr("(Untitled)")
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.formatEventDateTime(dlg.currentEvent)
+                            font.pixelSize: 13
+                            color: Qt.alpha(theme.foreground, 0.80)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            visible: !!dlg.currentEvent.isRecurring
+                            Layout.fillWidth: true
+                            text: backend.describeRrule(dlg.currentEvent.rrule || "", dlg.currentEvent.startDate || "") || qsTr("Recurring")
+                            font.pixelSize: 12
+                            color: dlg.mutedColor
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // 2. Conference link (Google Meet / Zoom / Teams)
+                RowLayout {
+                    visible: (dlg.currentEvent.conferenceUrl || "") !== ""
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 30
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "video"
+                            iconSize: 17
+                            color: dlg.meetColor
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            RenButton {
+                                text: dlg.conferenceButtonLabel(dlg.currentEvent.conferenceUrl)
+                                variant: "primary"
+                                onClicked: backend.openExternalUrl(dlg.currentEvent.conferenceUrl)
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            RenButton {
+                                iconName: dlg.copiedConfLink ? "check" : "copy"
+                                iconSize: 15
+                                variant: "ghost"
+                                Layout.preferredWidth: 30
+                                Layout.preferredHeight: 30
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 350
+                                ToolTip.text: qsTr("Copy meeting link")
+                                onClicked: {
+                                    backend.copyToClipboard(dlg.currentEvent.conferenceUrl)
+                                    dlg.copiedConfLink = true
+                                    copyResetTimer.restart()
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: dlg.shortUrl(dlg.currentEvent.conferenceUrl)
+                            font.pixelSize: 11
+                            color: dlg.mutedColor
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                // 3. Location
+                RowLayout {
+                    visible: (dlg.currentEvent.location || "") !== ""
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "map-pin"
+                            iconSize: 16
+                            color: dlg.mutedColor
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: dlg.currentEvent.location || ""
+                        font.pixelSize: 13
+                        color: theme.foreground
+                        wrapMode: Text.Wrap
+                    }
+
+                    RenButton {
+                        iconName: dlg.copiedLocation ? "check" : "copy"
+                        iconSize: 14
+                        variant: "ghost"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 350
+                        ToolTip.text: qsTr("Copy location")
+                        onClicked: {
+                            backend.copyToClipboard(dlg.currentEvent.location || "")
+                            dlg.copiedLocation = true
+                            copyResetTimer.restart()
+                        }
+                    }
+                }
+
+                // 4. Guests / Attendees with colored status symbols
+                RowLayout {
+                    visible: (dlg.currentEvent.attendees || []).length > 0
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "users"
+                            iconSize: 16
+                            color: dlg.mutedColor
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+
+                                Label {
+                                    text: qsTr("%1 guests").arg((dlg.currentEvent.attendees || []).length)
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: theme.foreground
+                                }
+
+                                Label {
+                                    visible: text !== ""
+                                    text: dlg.guestSummaryText(dlg.currentEvent.attendees)
+                                    font.pixelSize: 11
+                                    color: dlg.mutedColor
+                                }
+                            }
+
+                            RenButton {
+                                iconName: dlg.copiedGuests ? "check" : "copy"
+                                iconSize: 14
+                                variant: "ghost"
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 350
+                                ToolTip.text: qsTr("Copy guest emails")
+                                onClicked: {
+                                    const list = dlg.currentEvent.attendees || []
+                                    const emails = []
+                                    for (let i = 0; i < list.length; ++i) {
+                                        if (list[i].email) emails.push(list[i].email)
+                                    }
+                                    backend.copyToClipboard(emails.join(", "))
+                                    dlg.copiedGuests = true
+                                    copyResetTimer.restart()
+                                }
+                            }
+                        }
+
+                        ScrollView {
+                            id: guestScroll
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Layout.preferredHeight: Math.min(184, (dlg.currentEvent.attendees || []).length * 26)
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            ColumnLayout {
+                                width: guestScroll.availableWidth
+                                spacing: 4
+
+                                Repeater {
+                                    model: dlg.currentEvent.attendees || []
+
+                                    delegate: RowLayout {
+                                        id: guestRow
+                                        required property var modelData
+                                        readonly property string st: (modelData.status || "").toLowerCase()
+                                        readonly property bool isAccepted: st === "accepted"
+                                        readonly property bool isDeclined: st === "declined"
+                                        readonly property bool isTentative: st === "tentative"
+                                        readonly property bool isOrg: (dlg.currentEvent.organizerEmail || "").toLowerCase() === (modelData.email || "").toLowerCase()
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 22
+                                        spacing: 8
+
+                                        // Colored square RSVP status badge
+                                        Rectangle {
+                                            Layout.preferredWidth: 16
+                                            Layout.preferredHeight: 16
+                                            radius: 0
+                                            color: guestRow.isAccepted
+                                                ? Qt.alpha(dlg.acceptedColor, 0.20)
+                                                : (guestRow.isDeclined
+                                                    ? Qt.alpha(dlg.declinedColor, 0.20)
+                                                    : (guestRow.isTentative
+                                                        ? Qt.alpha(dlg.tentativeColor, 0.20)
+                                                        : "transparent"))
+                                            border.width: 1
+                                            border.color: guestRow.isAccepted
+                                                ? dlg.acceptedColor
+                                                : (guestRow.isDeclined
+                                                    ? dlg.declinedColor
+                                                    : (guestRow.isTentative
+                                                        ? dlg.tentativeColor
+                                                        : Qt.alpha(theme.foreground, 0.28)))
+
+                                            RenIcon {
+                                                visible: guestRow.isAccepted || guestRow.isDeclined || guestRow.isTentative
+                                                anchors.centerIn: parent
+                                                name: guestRow.isAccepted ? "check" : (guestRow.isDeclined ? "close" : "question")
+                                                iconSize: 11
+                                                color: guestRow.isAccepted
+                                                    ? dlg.acceptedColor
+                                                    : (guestRow.isDeclined ? dlg.declinedColor : dlg.tentativeColor)
+                                            }
+
+                                            Rectangle {
+                                                visible: !guestRow.isAccepted && !guestRow.isDeclined && !guestRow.isTentative
+                                                anchors.centerIn: parent
+                                                width: 4
+                                                height: 4
+                                                radius: 0
+                                                color: dlg.mutedColor
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: (guestRow.modelData.name && guestRow.modelData.name !== "")
+                                                ? guestRow.modelData.name
+                                                : (guestRow.modelData.email || "")
+                                            font.pixelSize: 12
+                                            font.strikeout: guestRow.isDeclined
+                                            color: guestRow.isDeclined
+                                                ? dlg.mutedColor
+                                                : (guestRow.isAccepted ? theme.foreground : Qt.alpha(theme.foreground, 0.78))
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            visible: guestRow.isOrg
+                                            text: qsTr("Organizer")
+                                            font.pixelSize: 10
+                                            color: dlg.mutedColor
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Description
+                RowLayout {
+                    visible: (dlg.currentEvent.description || "") !== ""
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "align-left"
+                            iconSize: 16
+                            color: dlg.mutedColor
+                        }
+                    }
+
+                    ScrollView {
+                        id: descScroll
+                        Layout.fillWidth: true
+                        Layout.maximumHeight: 130
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                        Label {
+                            width: descScroll.availableWidth
+                            text: dlg.currentEvent.description || ""
+                            font.pixelSize: 12
+                            color: Qt.alpha(theme.foreground, 0.85)
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // 6. Reminder
+                RowLayout {
+                    visible: (dlg.currentEvent.reminders || []).length > 0
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 20
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "bell"
+                            iconSize: 15
+                            color: dlg.mutedColor
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: dlg.describeReminders(dlg.currentEvent.reminders)
+                        font.pixelSize: 12
+                        color: Qt.alpha(theme.foreground, 0.85)
+                    }
+                }
+
+                // 7. Calendar / Room / Organizer (bottom detail row like Google Calendar)
+                RowLayout {
+                    visible: dlg.primaryCalendarLine() !== ""
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Item {
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 20
+                        Layout.alignment: Qt.AlignTop
+
+                        RenIcon {
+                            anchors.centerIn: parent
+                            name: "calendar"
+                            iconSize: 15
+                            color: dlg.mutedColor
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: dlg.primaryCalendarLine()
+                            font.pixelSize: 13
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            visible: dlg.secondaryCalendarLine() !== ""
+                            Layout.fillWidth: true
+                            text: dlg.secondaryCalendarLine()
+                            font.pixelSize: 11
+                            color: dlg.mutedColor
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
             }
 
-            Label {
+            // Bottom RSVP bar (separated cleanly like Google Calendar)
+            Rectangle {
+                visible: (dlg.currentEvent.rsvp || "") !== "" && !dlg.currentEvent.readOnly
                 Layout.fillWidth: true
-                text: dlg.currentEvent.summary || qsTr("(Untitled)")
-                font.pixelSize: 17
-                font.weight: Font.DemiBold
-                color: theme.foreground
-                wrapMode: Text.Wrap
+                Layout.preferredHeight: 1
+                color: dlg.borderColor
             }
 
-            Label {
-                Layout.fillWidth: true
-                text: {
-                    const sd = dlg.currentEvent.startDate || ""
-                    const ed = dlg.currentEvent.endDate || sd
-                    if (dlg.currentEvent.isAllDay)
-                        return sd === ed ? (sd + " · " + qsTr("All day")) : (sd + " – " + ed + " · " + qsTr("All day"))
-                    const st = dlg.currentEvent.startTimeLabel || ""
-                    const et = dlg.currentEvent.endTimeLabel || ""
-                    const tz = dlg.currentEvent.tzid && dlg.currentEvent.tzid !== backend.viewerTzid
-                        ? (" (" + dlg.currentEvent.tzid + ")")
-                        : ""
-                    return sd + "  " + st + " – " + et + tz
-                }
-                font.pixelSize: 13
-                color: dlg.mutedColor
-            }
-
-            Label {
-                visible: !!dlg.currentEvent.isRecurring
-                Layout.fillWidth: true
-                text: qsTr("Repeats: %1").arg(dlg.describeRrule(dlg.currentEvent.rrule) || qsTr("Recurring"))
-                font.pixelSize: 12
-                color: dlg.mutedColor
-                elide: Text.ElideRight
-            }
-
-            Label {
-                visible: (dlg.currentEvent.reminders || []).length > 0
-                Layout.fillWidth: true
-                text: qsTr("Reminder: %1").arg(dlg.describeReminders(dlg.currentEvent.reminders))
-                font.pixelSize: 12
-                color: dlg.mutedColor
-            }
-
-            Label {
-                visible: (dlg.currentEvent.location || "") !== ""
-                Layout.fillWidth: true
-                text: qsTr("Location: %1").arg(dlg.currentEvent.location || "")
-                font.pixelSize: 12
-                color: theme.foreground
-                wrapMode: Text.Wrap
-            }
-
-            RowLayout {
-                visible: (dlg.currentEvent.conferenceUrl || "") !== ""
-                Layout.fillWidth: true
-                spacing: 8
-
-                RenButton {
-                    text: qsTr("Join meeting")
-                    variant: "primary"
-                    uppercase: true
-                    onClicked: backend.openExternalUrl(dlg.currentEvent.conferenceUrl)
-                }
-
-                RenButton {
-                    text: qsTr("Copy link")
-                    variant: "secondary"
-                    uppercase: true
-                    onClicked: backend.copyToClipboard(dlg.currentEvent.conferenceUrl)
-                }
-            }
-
-            // RSVP bar for invited events
             RowLayout {
                 visible: (dlg.currentEvent.rsvp || "") !== "" && !dlg.currentEvent.readOnly
                 Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 10
+                Layout.bottomMargin: 12
                 spacing: 6
 
                 Label {
@@ -483,11 +1074,14 @@ Dialog {
                     font.pixelSize: 12
                     font.weight: Font.Medium
                     color: dlg.mutedColor
-                    rightPadding: 4
                 }
+
+                Item { Layout.fillWidth: true }
 
                 RenButton {
                     objectName: "rsvpYesButton"
+                    iconName: "check"
+                    iconSize: 12
                     text: qsTr("Yes")
                     variant: dlg.currentEvent.rsvp === "accepted" ? "active" : "secondary"
                     uppercase: true
@@ -496,6 +1090,8 @@ Dialog {
 
                 RenButton {
                     objectName: "rsvpMaybeButton"
+                    iconName: "question"
+                    iconSize: 12
                     text: qsTr("Maybe")
                     variant: dlg.currentEvent.rsvp === "tentative" ? "active" : "secondary"
                     uppercase: true
@@ -504,316 +1100,706 @@ Dialog {
 
                 RenButton {
                     objectName: "rsvpNoButton"
+                    iconName: "close"
+                    iconSize: 12
                     text: qsTr("No")
                     variant: dlg.currentEvent.rsvp === "declined" ? "active" : "secondary"
                     uppercase: true
                     onClicked: dlg.applyRsvp("declined")
                 }
-
-                Item { Layout.fillWidth: true }
             }
+        }
 
-            ScrollView {
-                visible: (dlg.currentEvent.description || "") !== ""
+        // ============================================================
+        // CREATE / EDIT MODE — Structured Google-style 2-column form
+        // ============================================================
+        ColumnLayout {
+            visible: dlg.editMode
+            Layout.fillWidth: true
+            spacing: 0
+
+            // Top bar
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.maximumHeight: 150
-                clip: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 10
+                Layout.topMargin: 12
+                Layout.bottomMargin: 8
+                spacing: 8
 
                 Label {
-                    width: 416
-                    text: dlg.currentEvent.description || ""
-                    font.pixelSize: 12
-                    color: theme.foreground
-                    wrapMode: Text.Wrap
-                }
-            }
-
-            ColumnLayout {
-                visible: (dlg.currentEvent.attendees || []).length > 0
-                Layout.fillWidth: true
-                spacing: 4
-
-                Label {
-                    text: qsTr("Attendees")
-                    font.pixelSize: 11
+                    Layout.fillWidth: true
+                    text: dlg.isCreating ? qsTr("New event") : qsTr("Edit event")
+                    font.pixelSize: 13
                     font.weight: Font.DemiBold
                     font.capitalization: Font.AllUppercase
                     color: dlg.mutedColor
                 }
 
-                Repeater {
-                    model: (dlg.currentEvent.attendees || []).slice(0, 6)
-                    delegate: Label {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        text: (modelData.name ? (modelData.name + " <" + modelData.email + ">") : modelData.email)
-                            + (modelData.status ? (" · " + modelData.status) : "")
-                        font.pixelSize: 11
-                        color: theme.foreground
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
                 RenButton {
-                    visible: !dlg.currentEvent.readOnly
-                    text: qsTr("Delete")
+                    iconName: "close"
+                    iconSize: 15
                     variant: "ghost"
-                    uppercase: true
-                    onClicked: dlg.requestDelete()
-                }
-
-                Item { Layout.fillWidth: true }
-
-                RenButton {
-                    visible: !dlg.currentEvent.readOnly
-                    text: qsTr("Edit")
-                    variant: "secondary"
-                    uppercase: true
-                    onClicked: {
-                        dlg.editMode = true
-                        summaryField.forceActiveFocus()
-                    }
-                }
-
-                RenButton {
-                    text: qsTr("Close")
-                    variant: "secondary"
-                    uppercase: true
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     onClicked: dlg.close()
                 }
             }
-        }
 
-        // CREATE / EDIT MODE
-        ColumnLayout {
-            visible: dlg.editMode
-            Layout.fillWidth: true
-            spacing: 8
-
-            Label {
-                text: dlg.isCreating ? qsTr("New event") : qsTr("Edit event")
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                font.capitalization: Font.AllUppercase
-                color: theme.foreground
-            }
-
-            // Natural-language quick-add bar (create mode only)
-            ColumnLayout {
-                visible: dlg.isCreating
+            ScrollView {
+                id: editScroll
                 Layout.fillWidth: true
-                spacing: 4
+                Layout.maximumHeight: 560
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                ColumnLayout {
+                    width: editScroll.availableWidth - 36
+                    x: 18
+                    spacing: 10
 
-                    RenInput {
-                        id: quickAddField
-                        objectName: "quickAddField"
+                    // Natural-language quick-add bar (create mode only)
+                    RowLayout {
+                        visible: dlg.isCreating
                         Layout.fillWidth: true
-                        placeholderText: qsTr("Quick add: e.g. Lunch tomorrow 13:00-14:30 @Bistro")
-                        onTextEdited: dlg.applyQuickAdd(false)
-                        onAccepted: dlg.applyQuickAdd(true)
+                        spacing: 6
+
+                        RenInput {
+                            id: quickAddField
+                            objectName: "quickAddField"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Quick add: e.g. Lunch tomorrow 13:00-14:30 @Bistro")
+                            onTextEdited: dlg.applyQuickAdd(false)
+                            onAccepted: dlg.applyQuickAdd(true)
+                        }
+
+                        RenButton {
+                            text: qsTr("Parse")
+                            variant: "secondary"
+                            fontSize: 11
+                            uppercase: true
+                            enabled: quickAddField.text.trim() !== ""
+                            onClicked: dlg.applyQuickAdd(false)
+                        }
                     }
 
-                    RenButton {
-                        text: qsTr("Parse")
-                        variant: "secondary"
-                        fontSize: 11
-                        uppercase: true
-                        enabled: quickAddField.text.trim() !== ""
-                        onClicked: dlg.applyQuickAdd(false)
+                    // 1. Title row with calendar color square
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 13
+                                height: 13
+                                radius: 0
+                                color: {
+                                    const cals = backend.writableCalendars
+                                    if (calCombo.currentIndex >= 0 && calCombo.currentIndex < cals.length)
+                                        return cals[calCombo.currentIndex].color || theme.accent
+                                    return dlg.currentEvent.color || theme.accent
+                                }
+                            }
+                        }
+
+                        RenInput {
+                            id: summaryField
+                            objectName: "eventSummaryField"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Add title")
+                            onAccepted: dlg.save()
+                        }
                     }
-                }
-            }
 
-            RenInput {
-                id: summaryField
-                objectName: "eventSummaryField"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Title")
-                onAccepted: dlg.save()
-            }
+                    // 2. Date / Time / All-day / Timezone block
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
 
-            ComboBox {
-                id: calCombo
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                font.pixelSize: 13
-                model: backend.writableCalendars
-                textRole: "name"
-                Material.roundedScale: Material.NotRounded
-                background: Rectangle {
-                    radius: 0
-                    color: Qt.alpha(theme.foreground, 0.05)
-                    border.width: 1
-                    border.color: dlg.borderColor
-                }
-            }
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignTop
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "clock"
+                                iconSize: 16
+                                color: dlg.mutedColor
+                            }
+                        }
 
-                RenCheckBox {
-                    id: allDayCheck
-                    text: qsTr("All day")
-                }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
 
-                Item { Layout.fillWidth: true }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
 
-                RenInput {
-                    id: tzField
-                    visible: !allDayCheck.checked
-                    Layout.preferredWidth: 185
-                    placeholderText: qsTr("Timezone (IANA)")
-                }
-            }
+                                RenInput {
+                                    id: startDateField
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Start date (YYYY-MM-DD)")
+                                    onTextEdited: {
+                                        const keepIdx = rruleCombo.currentIndex
+                                        dlg.rrulePresets = dlg.buildRrulePresets(text)
+                                        rruleCombo.currentIndex = keepIdx
+                                    }
+                                }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                                RenInput {
+                                    id: startTimeField
+                                    visible: !allDayCheck.checked
+                                    Layout.preferredWidth: 74
+                                    placeholderText: qsTr("Start (HH:MM)")
+                                }
 
-                RenInput {
-                    id: startDateField
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Start date (YYYY-MM-DD)")
-                }
+                                Label {
+                                    visible: !allDayCheck.checked
+                                    text: "–"
+                                    color: dlg.mutedColor
+                                }
 
-                RenInput {
-                    id: startTimeField
-                    visible: !allDayCheck.checked
-                    Layout.preferredWidth: 96
-                    placeholderText: qsTr("Start (HH:MM)")
-                }
-            }
+                                RenInput {
+                                    id: endTimeField
+                                    visible: !allDayCheck.checked
+                                    Layout.preferredWidth: 74
+                                    placeholderText: qsTr("End (HH:MM)")
+                                }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                                RenInput {
+                                    id: endDateField
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("End date (YYYY-MM-DD)")
+                                }
+                            }
 
-                RenInput {
-                    id: endDateField
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("End date (YYYY-MM-DD)")
-                }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
 
-                RenInput {
-                    id: endTimeField
-                    visible: !allDayCheck.checked
-                    Layout.preferredWidth: 96
-                    placeholderText: qsTr("End (HH:MM)")
-                }
-            }
+                                RenCheckBox {
+                                    id: allDayCheck
+                                    text: qsTr("All day")
+                                }
 
-            // Recurrence + Reminder row
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                                Item { Layout.fillWidth: true }
 
-                ComboBox {
-                    id: rruleCombo
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
-                    font.pixelSize: 12
-                    model: dlg.rrulePresets
-                    textRole: "label"
-                    Material.roundedScale: Material.NotRounded
-                    background: Rectangle {
-                        radius: 0
-                        color: Qt.alpha(theme.foreground, 0.05)
-                        border.width: 1
-                        border.color: dlg.borderColor
+                                RenInput {
+                                    id: tzField
+                                    visible: !allDayCheck.checked
+                                    Layout.preferredWidth: 190
+                                    placeholderText: qsTr("Timezone (IANA)")
+                                }
+                            }
+                        }
                     }
-                }
 
-                ComboBox {
-                    id: reminderCombo
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
-                    font.pixelSize: 12
-                    model: dlg.reminderPresets
-                    textRole: "label"
-                    Material.roundedScale: Material.NotRounded
-                    background: Rectangle {
-                        radius: 0
-                        color: Qt.alpha(theme.foreground, 0.05)
-                        border.width: 1
-                        border.color: dlg.borderColor
+                    // 3. Structured Recurrence Editor (no raw RRULE!)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignTop
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "repeat"
+                                iconSize: 15
+                                color: dlg.mutedColor
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ComboBox {
+                                id: rruleCombo
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                font.pixelSize: 12
+                                model: dlg.rrulePresets
+                                textRole: "label"
+                                Material.roundedScale: Material.NotRounded
+                                background: Rectangle {
+                                    radius: 0
+                                    color: Qt.alpha(theme.foreground, 0.05)
+                                    border.width: 1
+                                    border.color: dlg.borderColor
+                                }
+                            }
+
+                            // Custom recurrence builder panel
+                            Rectangle {
+                                visible: rruleCombo.currentIndex === dlg.rrulePresets.length - 1
+                                Layout.fillWidth: true
+                                implicitHeight: customRecCol.implicitHeight + 16
+                                radius: 0
+                                color: dlg.surfaceBg
+                                border.color: dlg.borderColor
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: customRecCol
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 8
+
+                                    // Repeat every N [day(s)/week(s)/month(s)/year(s)]
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Label {
+                                            text: qsTr("Repeat every")
+                                            font.pixelSize: 12
+                                            color: dlg.mutedColor
+                                        }
+
+                                        RenInput {
+                                            id: recIntervalField
+                                            Layout.preferredWidth: 52
+                                            text: "1"
+                                            onTextEdited: {
+                                                const v = parseInt(text, 10)
+                                                if (!isNaN(v) && v >= 1) dlg.recInterval = v
+                                            }
+                                        }
+
+                                        ComboBox {
+                                            id: customFreqCombo
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 30
+                                            font.pixelSize: 12
+                                            model: dlg.customFreqOptions
+                                            textRole: "label"
+                                            Material.roundedScale: Material.NotRounded
+                                            onActivated: function(idx) {
+                                                if (idx >= 0 && idx < dlg.customFreqOptions.length)
+                                                    dlg.recFreq = dlg.customFreqOptions[idx].code
+                                            }
+                                            background: Rectangle {
+                                                radius: 0
+                                                color: Qt.alpha(theme.foreground, 0.05)
+                                                border.width: 1
+                                                border.color: dlg.borderColor
+                                            }
+                                        }
+                                    }
+
+                                    // Weekday selector when repeating weekly
+                                    RowLayout {
+                                        visible: dlg.recFreq === "WEEKLY"
+                                        Layout.fillWidth: true
+                                        spacing: 4
+
+                                        Label {
+                                            text: qsTr("Repeat on")
+                                            font.pixelSize: 12
+                                            color: dlg.mutedColor
+                                            rightPadding: 4
+                                        }
+
+                                        Repeater {
+                                            model: dlg.weekDayButtons
+                                            delegate: RenButton {
+                                                required property var modelData
+                                                readonly property bool activeDay: dlg.recByDays.indexOf(modelData.code) >= 0
+                                                Layout.preferredWidth: 30
+                                                Layout.preferredHeight: 28
+                                                text: modelData.label
+                                                fontSize: 11
+                                                variant: activeDay ? "active" : "secondary"
+                                                onClicked: dlg.toggleRecDay(modelData.code)
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    // Ends: Never / On date / After N times
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Label {
+                                            text: qsTr("Ends")
+                                            font.pixelSize: 12
+                                            color: dlg.mutedColor
+                                            rightPadding: 4
+                                        }
+
+                                        RenButton {
+                                            text: qsTr("Never")
+                                            fontSize: 11
+                                            variant: dlg.recEndMode === "never" ? "active" : "secondary"
+                                            onClicked: dlg.recEndMode = "never"
+                                        }
+
+                                        RenButton {
+                                            text: qsTr("On date")
+                                            fontSize: 11
+                                            variant: dlg.recEndMode === "until" ? "active" : "secondary"
+                                            onClicked: {
+                                                dlg.recEndMode = "until"
+                                                if (recUntilField.text.trim() === "")
+                                                    recUntilField.text = endDateField.text || startDateField.text
+                                            }
+                                        }
+
+                                        RenButton {
+                                            text: qsTr("After")
+                                            fontSize: 11
+                                            variant: dlg.recEndMode === "count" ? "active" : "secondary"
+                                            onClicked: dlg.recEndMode = "count"
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    RowLayout {
+                                        visible: dlg.recEndMode === "until"
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        RenInput {
+                                            id: recUntilField
+                                            Layout.preferredWidth: 140
+                                            placeholderText: "YYYY-MM-DD"
+                                            onTextEdited: dlg.recUntilDate = text.trim()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        visible: dlg.recEndMode === "count"
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        RenInput {
+                                            id: recCountField
+                                            Layout.preferredWidth: 64
+                                            text: "10"
+                                            onTextEdited: {
+                                                const v = parseInt(text, 10)
+                                                if (!isNaN(v) && v >= 1) dlg.recCount = v
+                                            }
+                                        }
+
+                                        Label {
+                                            text: qsTr("occurrences")
+                                            font.pixelSize: 12
+                                            color: dlg.mutedColor
+                                        }
+                                    }
+
+                                    // Live human-readable summary of the custom rule
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.describeRrule(dlg.currentRruleValue(), startDateField.text)
+                                        font.pixelSize: 11
+                                        font.italic: true
+                                        color: theme.accent
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-            }
 
-            RenInput {
-                id: customRruleField
-                visible: rruleCombo.currentIndex === dlg.rrulePresets.length - 1
-                Layout.fillWidth: true
-                placeholderText: qsTr("RRULE (e.g. FREQ=WEEKLY;INTERVAL=2)")
-            }
+                    // 4. Location
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
 
-            RenInput {
-                id: locationField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Location")
-            }
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
 
-            RenInput {
-                id: attendeesField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Attendees (comma-separated emails)")
-            }
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "map-pin"
+                                iconSize: 16
+                                color: dlg.mutedColor
+                            }
+                        }
 
-            // Clickable contact suggestions from existing events
-            Flow {
-                readonly property var suggestions: dlg.contactSuggestions()
-                visible: suggestions.length > 0
-                Layout.fillWidth: true
-                spacing: 4
-
-                Repeater {
-                    model: parent.suggestions
-                    delegate: RenButton {
-                        required property string modelData
-                        text: modelData
-                        fontSize: 11
-                        variant: "secondary"
-                        onClicked: dlg.appendSuggestedContact(modelData)
+                        RenInput {
+                            id: locationField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Add location")
+                        }
                     }
+
+                    // 5. Guests / Attendees with removable chips + autocomplete
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignTop
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "users"
+                                iconSize: 16
+                                color: dlg.mutedColor
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                RenInput {
+                                    id: attendeesField
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Add guests (email)")
+                                    onAccepted: {
+                                        dlg.addAttendeeEmails(text)
+                                        text = ""
+                                    }
+                                }
+
+                                RenButton {
+                                    text: qsTr("Add")
+                                    variant: "secondary"
+                                    fontSize: 11
+                                    uppercase: true
+                                    enabled: attendeesField.text.trim().indexOf("@") > 0
+                                    onClicked: {
+                                        dlg.addAttendeeEmails(attendeesField.text)
+                                        attendeesField.text = ""
+                                    }
+                                }
+                            }
+
+                            // Autocomplete contact suggestions
+                            Flow {
+                                readonly property var suggestions: dlg.contactSuggestions()
+                                visible: suggestions.length > 0
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Repeater {
+                                    model: parent.suggestions
+                                    delegate: RenButton {
+                                        required property string modelData
+                                        text: modelData
+                                        fontSize: 11
+                                        variant: "secondary"
+                                        onClicked: {
+                                            dlg.addAttendeeEmails(modelData)
+                                            attendeesField.text = ""
+                                            attendeesField.forceActiveFocus()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Added guests list with status icons and remove button
+                            Flow {
+                                visible: dlg.editAttendees.length > 0
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Repeater {
+                                    model: dlg.editAttendees
+                                    delegate: Rectangle {
+                                        id: chip
+                                        required property var modelData
+                                        readonly property string st: (modelData.status || "").toLowerCase()
+                                        height: 24
+                                        width: chipRow.implicitWidth + 12
+                                        radius: 0
+                                        color: dlg.surfaceBg
+                                        border.color: dlg.borderColor
+                                        border.width: 1
+
+                                        RowLayout {
+                                            id: chipRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
+
+                                            Rectangle {
+                                                Layout.preferredWidth: 6
+                                                Layout.preferredHeight: 6
+                                                radius: 0
+                                                color: chip.st === "accepted"
+                                                    ? dlg.acceptedColor
+                                                    : (chip.st === "declined"
+                                                        ? dlg.declinedColor
+                                                        : (chip.st === "tentative" ? dlg.tentativeColor : dlg.mutedColor))
+                                            }
+
+                                            Label {
+                                                text: chip.modelData.email
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                            }
+
+                                            MouseArea {
+                                                Layout.preferredWidth: 14
+                                                Layout.preferredHeight: 14
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: dlg.removeAttendee(chip.modelData.email)
+
+                                                RenIcon {
+                                                    anchors.centerIn: parent
+                                                    name: "close"
+                                                    iconSize: 10
+                                                    color: dlg.mutedColor
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Reminder
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "bell"
+                                iconSize: 15
+                                color: dlg.mutedColor
+                            }
+                        }
+
+                        ComboBox {
+                            id: reminderCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            font.pixelSize: 12
+                            model: dlg.reminderPresets
+                            textRole: "label"
+                            Material.roundedScale: Material.NotRounded
+                            background: Rectangle {
+                                radius: 0
+                                color: Qt.alpha(theme.foreground, 0.05)
+                                border.width: 1
+                                border.color: dlg.borderColor
+                            }
+                        }
+                    }
+
+                    // 7. Description
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignTop
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "align-left"
+                                iconSize: 15
+                                color: dlg.mutedColor
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 72
+                            radius: 0
+                            color: Qt.alpha(theme.foreground, 0.05)
+                            border.width: 1
+                            border.color: descArea.activeFocus ? theme.accent : dlg.borderColor
+
+                            ScrollView {
+                                anchors.fill: parent
+                                anchors.margins: 4
+
+                                TextArea {
+                                    id: descArea
+                                    placeholderText: qsTr("Add description")
+                                    placeholderTextColor: Qt.alpha(theme.foreground, 0.45)
+                                    color: theme.foreground
+                                    font.pixelSize: 13
+                                    wrapMode: TextArea.Wrap
+                                    background: Item {}
+                                }
+                            }
+                        }
+                    }
+
+                    // 8. Destination Calendar
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 32
+
+                            RenIcon {
+                                anchors.centerIn: parent
+                                name: "calendar"
+                                iconSize: 15
+                                color: dlg.mutedColor
+                            }
+                        }
+
+                        ComboBox {
+                            id: calCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            font.pixelSize: 12
+                            model: backend.writableCalendars
+                            textRole: "name"
+                            Material.roundedScale: Material.NotRounded
+                            background: Rectangle {
+                                radius: 0
+                                color: Qt.alpha(theme.foreground, 0.05)
+                                border.width: 1
+                                border.color: dlg.borderColor
+                            }
+                        }
+                    }
+
+                    Item { Layout.preferredHeight: 4 }
                 }
             }
 
+            // Footer Cancel / Save
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 74
-                radius: 0
-                color: Qt.alpha(theme.foreground, 0.05)
-                border.width: 1
-                border.color: descArea.activeFocus ? theme.accent : dlg.borderColor
-
-                ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: 4
-
-                    TextArea {
-                        id: descArea
-                        placeholderText: qsTr("Description")
-                        placeholderTextColor: Qt.alpha(theme.foreground, 0.45)
-                        color: theme.foreground
-                        font.pixelSize: 13
-                        wrapMode: TextArea.Wrap
-                        background: Item {}
-                    }
-                }
+                Layout.preferredHeight: 1
+                color: dlg.borderColor
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 10
+                Layout.bottomMargin: 12
                 spacing: 8
 
                 Item { Layout.fillWidth: true }

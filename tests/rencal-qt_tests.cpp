@@ -1256,6 +1256,57 @@ else:
         if (hadNoAuto)
             qputenv("RENCAL_NO_AUTO_SYNC", "1");
     }
+
+    void backendFormatsHumanRruleAndEventDateTime() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        QVERIFY(QDir().mkpath(calData));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        Backend backend(caldirCfg, rencalCfg);
+        backend.waitForIdle();
+
+        // Human-readable RRULE descriptions (never leaking raw FREQ=...).
+        const QString weeklyWe = backend.describeRrule("FREQ=WEEKLY;BYDAY=WE", "2026-12-16");
+        QVERIFY(!weeklyWe.contains("FREQ="));
+        QVERIFY(weeklyWe.contains("Weekly"));
+
+        QCOMPARE(
+            backend.describeRrule("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "2026-12-16"),
+            QString("Every weekday (Mon–Fri)"));
+
+        const QString biweekly = backend.describeRrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=8", "2026-12-16");
+        QVERIFY(biweekly.contains("Every 2 weeks"));
+        QVERIFY(biweekly.contains("8 times"));
+        QVERIFY(!biweekly.contains("FREQ="));
+
+        // Structured editor parsing & round-trip building.
+        const auto simpleParsed = backend.parseRruleForEditor("FREQ=WEEKLY;BYDAY=WE", "2026-12-16");
+        QCOMPARE(simpleParsed.value("preset").toString(), QString("weekly"));
+
+        const auto customParsed = backend.parseRruleForEditor("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=8", "2026-12-16");
+        QCOMPARE(customParsed.value("preset").toString(), QString("custom"));
+        QCOMPARE(customParsed.value("interval").toInt(), 2);
+        QCOMPARE(customParsed.value("endMode").toString(), QString("count"));
+        QCOMPARE(customParsed.value("count").toInt(), 8);
+        QCOMPARE(
+            backend.buildRruleFromEditor(customParsed),
+            QString("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=8"));
+
+        // Event date/time formatting.
+        const QString formatted = backend.formatEventDateTime(QVariantMap{
+            {"startDate", "2026-12-16"},
+            {"endDate", "2026-12-16"},
+            {"isAllDay", false},
+            {"startTimeLabel", "13:00"},
+            {"endTimeLabel", "14:00"},
+        });
+        QVERIFY(formatted.contains("13:00"));
+        QVERIFY(formatted.contains("14:00"));
+        QVERIFY(!formatted.startsWith("2026-12-16"));
+    }
 };
 
 QTEST_MAIN(renCalTests)

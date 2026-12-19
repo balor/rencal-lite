@@ -14,6 +14,10 @@ Item {
     height: iconSize
 
     readonly property bool isStroke: name === "sidebar" || name === "settings" || name === "cloud"
+        || name === "video" || name === "map-pin" || name === "users" || name === "bell"
+        || name === "calendar" || name === "clock" || name === "repeat" || name === "align-left"
+        || name === "copy" || name === "edit" || name === "trash" || name === "close"
+        || name === "duplicate" || name === "question"
     readonly property bool isCloudSpin: name === "cloud" && animated
     readonly property real viewBoxW: name === "cloud" ? 17 : ((name === "sidebar" || name === "search") ? 16 : 24)
     readonly property real viewBoxH: name === "cloud" ? 13 : ((name === "sidebar" || name === "search") ? 16 : 24)
@@ -40,6 +44,34 @@ Item {
             return "M 16.71 11.29 c 0.39 0.39 0.39 1.02 0 1.41 l -9 9 -1.41 -1.41 8.29 -8.29 -8.29 -8.29 1.41 -1.41 Z"
         if (name === "check")
             return "M 20.21 7.21 9.75 17.66 4.29 12.21 l 1.41 -1.41 L 9.75 14.84 l 9.04 -9.04 Z"
+        if (name === "close")
+            return "M 6 6 L 18 18 M 18 6 L 6 18"
+        if (name === "question")
+            return "M 9.1 9 A 3 3 0 0 1 15 9.8 C 15 11.8 12 12.2 12 14.5 M 12 18 V 18.4"
+        if (name === "video")
+            return "M 2 7 H 15 V 17 H 2 Z M 15 10.5 L 22 7 V 17 L 15 13.5 Z"
+        if (name === "map-pin")
+            return "M 12 21 C 12 21 5 14.8 5 9.5 A 7 7 0 0 1 19 9.5 C 19 14.8 12 21 12 21 Z M 12 7 A 2.5 2.5 0 1 0 12 12 A 2.5 2.5 0 1 0 12 7 Z"
+        if (name === "users")
+            return "M 16 20 V 18 A 4 4 0 0 0 12 14 H 6 A 4 4 0 0 0 2 18 V 20 M 9 10 A 3.5 3.5 0 1 0 9 3 A 3.5 3.5 0 1 0 9 10 Z M 22 20 V 18 A 3.5 3.5 0 0 0 19 14.6 M 16 3.3 A 3.5 3.5 0 0 1 16 9.8"
+        if (name === "bell")
+            return "M 18 8 A 6 6 0 0 0 6 8 C 6 14 3 16 3 16 H 21 C 21 16 18 14 18 8 Z M 10 20 A 2.2 2.2 0 0 0 14 20"
+        if (name === "calendar")
+            return "M 3 5 H 21 V 20 H 3 Z M 3 10 H 21 M 8 2 V 6 M 16 2 V 6"
+        if (name === "clock")
+            return "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 Z M 12 7 V 12 L 15.5 14"
+        if (name === "repeat")
+            return "M 17 2 L 21 6 L 17 10 M 3 11 V 9 A 3 3 0 0 1 6 6 H 21 M 7 22 L 3 18 L 7 14 M 21 13 V 15 A 3 3 0 0 1 18 18 H 3"
+        if (name === "align-left")
+            return "M 3 6 H 21 M 3 11 H 16 M 3 16 H 19 M 3 21 H 13"
+        if (name === "copy")
+            return "M 9 9 H 20 V 20 H 9 Z M 5 15 H 4 V 4 H 15 V 5"
+        if (name === "duplicate")
+            return "M 8 8 H 20 V 20 H 8 Z M 4 16 V 4 H 16 M 14 11 V 17 M 11 14 H 17"
+        if (name === "edit")
+            return "M 16.5 3.5 L 20.5 7.5 L 8 20 H 4 V 16 Z M 14 6 L 18 10"
+        if (name === "trash")
+            return "M 4 6 H 20 M 9 6 V 3 H 15 V 6 M 6 6 L 7 21 H 17 L 18 6 M 10 10 V 17 M 14 10 V 17"
         return ""
     }
 
@@ -56,7 +88,7 @@ Item {
                 ? (icon.isCloudSpin ? Qt.alpha(icon.color, 0.25) : icon.color)
                 : "transparent"
             fillColor: icon.isStroke ? "transparent" : icon.color
-            strokeWidth: icon.isStroke ? (icon.name === "settings" ? 2.0 : 1.35) : 0
+            strokeWidth: icon.isStroke ? (icon.name === "settings" ? 2.0 : (icon.viewBoxW >= 24 ? 1.75 : 1.35)) : 0
             capStyle: ShapePath.SquareCap
             joinStyle: ShapePath.MiterJoin
 
