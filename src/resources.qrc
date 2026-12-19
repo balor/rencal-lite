@@ -7,6 +7,7 @@
         <file alias="SkeletonBlock.qml">SkeletonBlock.qml</file>
         <file alias="RenInput.qml">RenInput.qml</file>
         <file alias="RenCheckBox.qml">RenCheckBox.qml</file>
+        <file alias="RenSelect.qml">RenSelect.qml</file>
         <file alias="DatePickerPopup.qml">DatePickerPopup.qml</file>
         <file alias="TimePickerPopup.qml">TimePickerPopup.qml</file>
         <file alias="AgendaSidebar.qml">AgendaSidebar.qml</file>

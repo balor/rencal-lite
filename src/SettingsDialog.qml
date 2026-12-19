@@ -193,20 +193,13 @@ Popup {
                                 color: dlg.mutedColor
                             }
 
-                            ComboBox {
+                            RenSelect {
                                 id: groupCombo
-                                Layout.preferredWidth: 120
+                                Layout.preferredWidth: 140
                                 Layout.preferredHeight: 32
-                                font.pixelSize: 13
+                                fontSize: 13
                                 model: backend.groups
                                 currentIndex: Math.max(0, backend.groups.indexOf(backend.activeGroup))
-                                Material.roundedScale: Material.NotRounded
-                                background: Rectangle {
-                                    radius: 0
-                                    color: Qt.alpha(theme.foreground, 0.05)
-                                    border.width: 1
-                                    border.color: dlg.borderColor
-                                }
                                 onActivated: function(idx) {
                                     if (idx >= 0 && idx < backend.groups.length)
                                         backend.setActiveGroup(backend.groups[idx])

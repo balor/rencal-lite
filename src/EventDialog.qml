@@ -1967,20 +1967,13 @@ Dialog {
                                             color: dlg.mutedColor
                                         }
 
-                                        ComboBox {
+                                        RenSelect {
                                             id: rruleCombo
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: 30
-                                            font.pixelSize: 12
+                                            fontSize: 12
                                             model: dlg.rrulePresets
                                             textRole: "label"
-                                            Material.roundedScale: Material.NotRounded
-                                            background: Rectangle {
-                                                radius: 0
-                                                color: Qt.alpha(theme.foreground, rruleCombo.hovered ? 0.12 : 0.05)
-                                                border.width: 1
-                                                border.color: rruleCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
-                                            }
                                         }
                                     }
 
@@ -2012,23 +2005,16 @@ Dialog {
                                                 }
                                             }
 
-                                            ComboBox {
+                                            RenSelect {
                                                 id: customFreqCombo
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: 28
-                                                font.pixelSize: 12
+                                                fontSize: 12
                                                 model: dlg.customFreqOptions
                                                 textRole: "label"
-                                                Material.roundedScale: Material.NotRounded
                                                 onActivated: function(idx) {
                                                     if (idx >= 0 && idx < dlg.customFreqOptions.length)
                                                         dlg.recFreq = dlg.customFreqOptions[idx].code
-                                                }
-                                                background: Rectangle {
-                                                    radius: 0
-                                                    color: Qt.alpha(theme.foreground, customFreqCombo.hovered ? 0.12 : 0.05)
-                                                    border.width: 1
-                                                    border.color: customFreqCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                                                 }
                                             }
                                         }
@@ -2640,25 +2626,18 @@ Dialog {
                                         }
                                     }
 
-                                    ComboBox {
+                                    RenSelect {
                                         id: reminderCombo
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 30
-                                        font.pixelSize: 12
+                                        fontSize: 12
                                         model: dlg.reminderPresets
                                         textRole: "label"
-                                        Material.roundedScale: Material.NotRounded
                                         onActivated: function(idx) {
                                             if (idx > 0 && idx < dlg.reminderPresets.length) {
                                                 dlg.addEditReminder(dlg.reminderPresets[idx].mins)
                                             }
                                             currentIndex = 0
-                                        }
-                                        background: Rectangle {
-                                            radius: 0
-                                            color: Qt.alpha(theme.foreground, reminderCombo.hovered ? 0.12 : 0.05)
-                                            border.width: 1
-                                            border.color: reminderCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                                         }
                                     }
                                 }
