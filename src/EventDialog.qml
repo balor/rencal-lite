@@ -615,9 +615,9 @@ Dialog {
             // Top bar: single consolidated calendar badge on the left, actions on the right
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 12
+                Layout.topMargin: 14
                 Layout.leftMargin: 18
-                Layout.rightMargin: 10
+                Layout.rightMargin: 12
                 spacing: 4
 
                 // Calendar identity badge (elides cleanly on long names, full name in tooltip)
@@ -741,14 +741,14 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.leftMargin: 18
                 Layout.rightMargin: 18
-                Layout.topMargin: 4
-                Layout.bottomMargin: 16
-                spacing: 14
+                Layout.topMargin: 12
+                Layout.bottomMargin: 18
+                spacing: 16
 
                 // 1. Title + formatted Date/Time + human Recurrence
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 5
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -758,7 +758,7 @@ Dialog {
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 22
                             Layout.alignment: Qt.AlignTop
-                            Layout.topMargin: 3
+                            Layout.topMargin: 2
 
                             Rectangle {
                                 anchors.centerIn: parent
@@ -776,7 +776,7 @@ Dialog {
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 3
+                            spacing: 4
 
                             Label {
                                 Layout.fillWidth: true
@@ -806,12 +806,12 @@ Dialog {
                         Item {
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 18
-                            Layout.alignment: Qt.AlignTop
+                            Layout.alignment: Qt.AlignVCenter
 
                             RenIcon {
                                 anchors.centerIn: parent
                                 name: "repeat"
-                                iconSize: 13
+                                iconSize: 14
                                 color: dlg.mutedColor
                             }
                         }
@@ -834,13 +834,13 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 30
+                        Layout.preferredHeight: meetJoinBtn.implicitHeight
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
                             anchors.centerIn: parent
                             name: "video"
-                            iconSize: 17
+                            iconSize: 16
                             color: dlg.meetColor
                         }
                     }
@@ -851,9 +851,10 @@ Dialog {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 8
 
                             RenButton {
+                                id: meetJoinBtn
                                 text: dlg.conferenceButtonLabel(dlg.currentEvent.conferenceUrl)
                                 variant: "primary"
                                 onClicked: backend.openExternalUrl(dlg.currentEvent.conferenceUrl)
@@ -863,10 +864,10 @@ Dialog {
 
                             RenButton {
                                 iconName: dlg.copiedConfLink ? "check" : "copy"
-                                iconSize: 15
+                                iconSize: 14
                                 variant: "ghost"
-                                Layout.preferredWidth: 30
-                                Layout.preferredHeight: 30
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 350
                                 ToolTip.text: qsTr("Copy meeting link")
@@ -898,7 +899,7 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
+                        Layout.preferredHeight: 28
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
@@ -911,6 +912,7 @@ Dialog {
 
                     Label {
                         Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
                         text: locationRow.locText
                         font.pixelSize: 13
                         color: theme.foreground
@@ -923,6 +925,7 @@ Dialog {
                         variant: "ghost"
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignTop
                         ToolTip.visible: hovered
                         ToolTip.delay: 350
                         ToolTip.text: qsTr("Copy location")
@@ -942,7 +945,7 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
+                        Layout.preferredHeight: 20
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
@@ -955,17 +958,18 @@ Dialog {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: 0
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 8
 
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 1
+                                spacing: 2
 
                                 Label {
+                                    Layout.fillWidth: true
                                     text: qsTr("%1 guests").arg((dlg.currentEvent.attendees || []).length)
                                     font.pixelSize: 13
                                     font.weight: Font.Medium
@@ -973,6 +977,7 @@ Dialog {
                                 }
 
                                 Label {
+                                    Layout.fillWidth: true
                                     visible: text !== ""
                                     text: dlg.guestSummaryText(dlg.currentEvent.attendees)
                                     font.pixelSize: 11
@@ -986,6 +991,7 @@ Dialog {
                                 variant: "ghost"
                                 Layout.preferredWidth: 28
                                 Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignTop
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 350
                                 ToolTip.text: qsTr("Copy guest emails")
@@ -1004,15 +1010,16 @@ Dialog {
 
                         ScrollView {
                             id: guestScroll
+                            readonly property int guestCount: (dlg.currentEvent.attendees || []).length
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            Layout.preferredHeight: Math.min(184, (dlg.currentEvent.attendees || []).length * 26)
+                            Layout.topMargin: 8
+                            Layout.preferredHeight: Math.min(180, guestCount * 22 + Math.max(0, guestCount - 1) * 5)
                             clip: true
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                             ColumnLayout {
                                 width: guestScroll.availableWidth
-                                spacing: 4
+                                spacing: 5
 
                                 Repeater {
                                     model: dlg.currentEvent.attendees || []
@@ -1117,7 +1124,7 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
+                        Layout.preferredHeight: 18
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
@@ -1155,20 +1162,20 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 20
+                        Layout.preferredHeight: 18
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
                             anchors.centerIn: parent
                             name: "bell"
-                            iconSize: 15
+                            iconSize: 16
                             color: dlg.mutedColor
                         }
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 3
+                        spacing: 4
 
                         Repeater {
                             model: remindersRow.reminderList
@@ -1193,13 +1200,13 @@ Dialog {
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 20
+                        Layout.preferredHeight: 18
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
                             anchors.centerIn: parent
                             name: "users"
-                            iconSize: 15
+                            iconSize: 16
                             color: dlg.mutedColor
                         }
                     }
@@ -1227,7 +1234,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.leftMargin: 18
                 Layout.rightMargin: 18
-                Layout.topMargin: 10
+                Layout.topMargin: 12
                 Layout.bottomMargin: 12
                 spacing: 6
 
@@ -1284,9 +1291,9 @@ Dialog {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: 18
-                Layout.rightMargin: 10
-                Layout.topMargin: 12
-                Layout.bottomMargin: 8
+                Layout.rightMargin: 12
+                Layout.topMargin: 14
+                Layout.bottomMargin: 10
                 spacing: 8
 
                 Label {
@@ -1318,7 +1325,7 @@ Dialog {
                 ColumnLayout {
                     width: editScroll.availableWidth - 36
                     x: 18
-                    spacing: 10
+                    spacing: 12
 
                     // Natural-language quick-add bar (create mode only)
                     RowLayout {
@@ -1470,7 +1477,7 @@ Dialog {
                             RenIcon {
                                 anchors.centerIn: parent
                                 name: "repeat"
-                                iconSize: 15
+                                iconSize: 16
                                 color: dlg.mutedColor
                             }
                         }
@@ -1847,7 +1854,7 @@ Dialog {
                             RenIcon {
                                 anchors.centerIn: parent
                                 name: "bell"
-                                iconSize: 15
+                                iconSize: 16
                                 color: dlg.mutedColor
                             }
                         }
@@ -1939,7 +1946,7 @@ Dialog {
                             RenIcon {
                                 anchors.centerIn: parent
                                 name: "align-left"
-                                iconSize: 15
+                                iconSize: 16
                                 color: dlg.mutedColor
                             }
                         }
@@ -1981,7 +1988,7 @@ Dialog {
                             RenIcon {
                                 anchors.centerIn: parent
                                 name: "calendar"
-                                iconSize: 15
+                                iconSize: 16
                                 color: dlg.mutedColor
                             }
                         }
@@ -2018,7 +2025,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.leftMargin: 18
                 Layout.rightMargin: 18
-                Layout.topMargin: 10
+                Layout.topMargin: 12
                 Layout.bottomMargin: 12
                 spacing: 8
 
