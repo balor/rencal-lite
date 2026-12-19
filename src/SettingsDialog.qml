@@ -63,10 +63,12 @@ Popup {
             hosted = false
             const cid = customClientIdField.text.trim()
             const csec = customClientSecretField.text.trim()
-            if (cid === "" || csec === "")
+            if (cid !== "" && csec !== "") {
+                creds["client_id"] = cid
+                creds["client_secret"] = csec
+            } else if (!backend.hasSavedGoogleOAuthConfig || cid !== "" || csec !== "") {
                 return
-            creds["client_id"] = cid
-            creds["client_secret"] = csec
+            }
         } else if (backend.connectFields.length > 0) {
             for (const k in dynamicCredValues)
                 creds[k] = dynamicCredValues[k]
@@ -398,34 +400,106 @@ Popup {
                     }
                 }
 
-                // Tab 1: Accounts (Connected accounts + Connect new account w/ Custom Google OAuth)
+                // Tab 1: Accounts (clean list with Reconnect / Remove + Add Account modal trigger)
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 16
                         spacing: 12
 
-                        Label {
-                            text: qsTr("Connected accounts")
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            font.capitalization: Font.AllUppercase
-                            color: dlg.mutedColor
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Connected accounts")
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                font.capitalization: Font.AllUppercase
+                                color: dlg.mutedColor
+                            }
+
+                            RenButton {
+                                iconName: "plus"
+                                iconSize: 13
+                                text: qsTr("Add account")
+                                variant: "primary"
+                                fontSize: 11
+                                uppercase: true
+                                Layout.preferredHeight: 28
+                                onClicked: {
+                                    dlg.selectedProvider = "google"
+                                    dlg.useCustomGoogleOAuth = false
+                                    dlg.dynamicCredValues = ({})
+                                    customClientIdField.text = ""
+                                    customClientSecretField.text = ""
+                                    backend.clearConnectState()
+                                    connectModal.open()
+                                }
+                            }
                         }
 
+                        // Empty state
+                        Rectangle {
+                            visible: backend.accounts.length === 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 0
+                            color: Qt.alpha(theme.foreground, 0.03)
+                            border.width: 1
+                            border.color: dlg.borderColor
+
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                spacing: 10
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: qsTr("No accounts connected yet")
+                                    font.pixelSize: 13
+                                    color: dlg.mutedColor
+                                }
+
+                                RenButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    iconName: "plus"
+                                    iconSize: 13
+                                    text: qsTr("Add account")
+                                    variant: "secondary"
+                                    fontSize: 11
+                                    uppercase: true
+                                    onClicked: {
+                                        dlg.selectedProvider = "google"
+                                        dlg.useCustomGoogleOAuth = false
+                                        dlg.dynamicCredValues = ({})
+                                        customClientIdField.text = ""
+                                        customClientSecretField.text = ""
+                                        backend.clearConnectState()
+                                        connectModal.open()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Connected accounts list (properly aligned actions)
                         ListView {
+                            visible: backend.accounts.length > 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            spacing: 6
+                            spacing: 8
+                            boundsBehavior: Flickable.StopAtBounds
                             model: backend.accounts
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                             delegate: Rectangle {
+                                id: accRow
                                 required property var modelData
                                 width: ListView.view.width
-                                height: 48
+                                height: 58
                                 radius: 0
-                                color: Qt.alpha(theme.foreground, 0.05)
+                                color: Qt.alpha(theme.foreground, 0.04)
                                 border.width: 1
                                 border.color: dlg.borderColor
 
@@ -437,20 +511,57 @@ Popup {
 
                                     ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: 1
+                                        spacing: 3
 
                                         Label {
-                                            text: modelData.provider + " · " + modelData.account
+                                            Layout.fillWidth: true
+                                            text: accRow.modelData.account
                                             font.pixelSize: 13
                                             font.weight: Font.Medium
                                             color: theme.foreground
                                             elide: Text.ElideRight
                                         }
 
-                                        Label {
-                                            text: qsTr("%Ln calendars", "", modelData.calendarCount)
-                                            font.pixelSize: 11
-                                            color: dlg.mutedColor
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Label {
+                                                text: String(accRow.modelData.provider || "").toUpperCase()
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                                color: theme.accent
+                                            }
+
+                                            Label {
+                                                visible: !!accRow.modelData.localAuth
+                                                text: "· " + qsTr("Custom OAuth")
+                                                font.pixelSize: 11
+                                                color: dlg.mutedColor
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: "· " + qsTr("%Ln calendars", "", accRow.modelData.calendarCount)
+                                                font.pixelSize: 11
+                                                color: dlg.mutedColor
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+
+                                    RenButton {
+                                        text: qsTr("Reconnect")
+                                        fontSize: 11
+                                        uppercase: true
+                                        variant: "secondary"
+                                        Layout.preferredHeight: 28
+                                        enabled: !backend.connectingAccount
+                                        onClicked: {
+                                            dlg.selectedProvider = accRow.modelData.provider
+                                            dlg.useCustomGoogleOAuth = !!accRow.modelData.localAuth
+                                            dlg.dynamicCredValues = ({})
+                                            backend.reconnectAccount(accRow.modelData.provider, accRow.modelData.account)
                                         }
                                     }
 
@@ -459,136 +570,40 @@ Popup {
                                         fontSize: 11
                                         uppercase: true
                                         variant: "ghost"
-                                        onClicked: backend.deleteAccount(modelData.provider, modelData.account)
+                                        Layout.preferredHeight: 28
+                                        enabled: !backend.connectingAccount
+                                        onClicked: backend.deleteAccount(accRow.modelData.provider, accRow.modelData.account)
                                     }
                                 }
                             }
                         }
 
+                        // Live connection / reconnect status strip
                         Rectangle {
+                            visible: backend.connectMessage !== "" && !connectModal.opened
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: dlg.borderColor
-                        }
-
-                        Label {
-                            text: qsTr("Connect account")
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            font.capitalization: Font.AllUppercase
-                            color: dlg.mutedColor
-                        }
-
-                        // Provider selector buttons
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Repeater {
-                                model: backend.availableProviders.length > 0
-                                    ? backend.availableProviders
-                                    : ["google", "outlook", "icloud", "caldav", "webcal"]
-                                delegate: RenButton {
-                                    required property string modelData
-                                    text: modelData
-                                    uppercase: true
-                                    fontSize: 11
-                                    variant: dlg.selectedProvider === modelData ? "active" : "secondary"
-                                    onClicked: {
-                                        dlg.selectedProvider = modelData
-                                        dlg.dynamicCredValues = ({})
-                                        backend.clearConnectState()
-                                    }
-                                }
-                            }
-                        }
-
-                        // Unobtrusive self-hosted Google OAuth option (bypasses caldir.org)
-                        ColumnLayout {
-                            visible: dlg.selectedProvider === "google"
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            RenCheckBox {
-                                id: customOAuthCheck
-                                text: qsTr("Use custom OAuth credentials")
-                                checked: dlg.useCustomGoogleOAuth
-                                onToggled: dlg.useCustomGoogleOAuth = checked
-                            }
-
-                            ColumnLayout {
-                                visible: dlg.useCustomGoogleOAuth
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Use your own Google Cloud Desktop OAuth credentials to authenticate directly via localhost without caldir.org.")
-                                    font.pixelSize: 11
-                                    color: dlg.mutedColor
-                                    wrapMode: Text.Wrap
-                                }
-
-                                RenInput {
-                                    id: customClientIdField
-                                    Layout.fillWidth: true
-                                    placeholderText: qsTr("Google OAuth Client ID")
-                                }
-
-                                RenInput {
-                                    id: customClientSecretField
-                                    Layout.fillWidth: true
-                                    echoMode: TextInput.Password
-                                    placeholderText: qsTr("Google OAuth Client Secret")
-                                }
-                            }
-                        }
-
-                        // Dynamic credential fields (for iCloud / CalDAV / Webcal)
-                        ColumnLayout {
-                            visible: backend.connectFields.length > 0
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Repeater {
-                                model: backend.connectFields
-                                delegate: RenInput {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    placeholderText: modelData.label
-                                    echoMode: modelData.secret ? TextInput.Password : TextInput.Normal
-                                    onTextEdited: {
-                                        const next = Object.assign({}, dlg.dynamicCredValues)
-                                        next[modelData.id] = text
-                                        dlg.dynamicCredValues = next
-                                    }
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
+                            implicitHeight: accStatusLbl.implicitHeight + 16
+                            radius: 0
+                            color: backend.connectSucceeded
+                                ? Qt.alpha(theme.colors.green || theme.accent, 0.14)
+                                : (backend.connectingAccount
+                                    ? Qt.alpha(theme.colors.blue || theme.accent, 0.14)
+                                    : Qt.alpha(theme.colors.red || "#c34043", 0.16))
+                            border.width: 1
+                            border.color: backend.connectSucceeded
+                                ? Qt.alpha(theme.colors.green || theme.accent, 0.45)
+                                : (backend.connectingAccount
+                                    ? Qt.alpha(theme.colors.blue || theme.accent, 0.45)
+                                    : Qt.alpha(theme.colors.red || "#c34043", 0.45))
 
                             Label {
-                                Layout.fillWidth: true
-                                text: backend.connectMessage !== ""
-                                    ? backend.connectMessage
-                                    : qsTr("Uses your existing caldir provider configuration and sessions.")
-                                font.pixelSize: 11
-                                color: dlg.mutedColor
+                                id: accStatusLbl
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                text: backend.connectMessage
+                                font.pixelSize: 12
+                                color: theme.foreground
                                 wrapMode: Text.Wrap
-                            }
-
-                            RenButton {
-                                text: backend.connectingAccount ? qsTr("Connecting...") : qsTr("Connect")
-                                variant: "primary"
-                                uppercase: true
-                                enabled: !backend.connectingAccount
-                                    && (dlg.selectedProvider !== "google"
-                                        || !dlg.useCustomGoogleOAuth
-                                        || (customClientIdField.text.trim() !== "" && customClientSecretField.text.trim() !== ""))
-                                onClicked: dlg.startConnect()
                             }
                         }
                     }
@@ -851,6 +866,225 @@ Popup {
                             backend.setCalendarColor(dlg.editingCalSlug, dlg.editingCalColor)
                         editCalPopup.close()
                     }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: backend
+        function onConnectStateChanged() {
+            if (backend.connectSucceeded && connectModal.opened)
+                connectModal.close()
+            else if (backend.connectFields.length > 0 && !connectModal.opened)
+                connectModal.open()
+        }
+    }
+
+    // Dedicated Connect Account modal
+    Dialog {
+        id: connectModal
+        anchors.centerIn: Overlay.overlay
+        width: 452
+        modal: true
+        focus: true
+        padding: 0
+        header: null
+        footer: null
+        Material.roundedScale: Material.NotRounded
+
+        readonly property bool googleCredsValid: {
+            if (dlg.selectedProvider !== "google" || !dlg.useCustomGoogleOAuth)
+                return true
+            const hasId = customClientIdField.text.trim() !== ""
+            const hasSec = customClientSecretField.text.trim() !== ""
+            if (hasId && hasSec) return true
+            if (!hasId && !hasSec && backend.hasSavedGoogleOAuthConfig) return true
+            return false
+        }
+
+        background: Rectangle {
+            color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
+            border.color: dlg.borderColor
+            border.width: 1
+            radius: 0
+        }
+
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.55)
+        }
+
+        contentItem: ColumnLayout {
+            width: connectModal.width
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 12
+                Layout.topMargin: 14
+                Layout.bottomMargin: 10
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Connect account")
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    font.capitalization: Font.AllUppercase
+                    color: theme.foreground
+                }
+
+                RenButton {
+                    iconName: "close"
+                    iconSize: 15
+                    variant: "ghost"
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 350
+                    ToolTip.text: qsTr("Close")
+                    onClicked: connectModal.close()
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.bottomMargin: 16
+                spacing: 12
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: backend.availableProviders.length > 0
+                            ? backend.availableProviders
+                            : ["google", "outlook", "icloud", "caldav", "webcal"]
+                        delegate: RenButton {
+                            required property string modelData
+                            text: modelData
+                            uppercase: true
+                            fontSize: 11
+                            variant: dlg.selectedProvider === modelData ? "active" : "secondary"
+                            onClicked: {
+                                dlg.selectedProvider = modelData
+                                dlg.dynamicCredValues = ({})
+                                backend.clearConnectState()
+                            }
+                        }
+                    }
+                }
+
+                // Unobtrusive self-hosted Google OAuth option (bypasses caldir.org)
+                ColumnLayout {
+                    visible: dlg.selectedProvider === "google"
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RenCheckBox {
+                        id: customOAuthCheck
+                        text: qsTr("Use custom OAuth credentials")
+                        checked: dlg.useCustomGoogleOAuth
+                        onToggled: dlg.useCustomGoogleOAuth = checked
+                    }
+
+                    ColumnLayout {
+                        visible: dlg.useCustomGoogleOAuth
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.hasSavedGoogleOAuthConfig
+                                ? qsTr("Saved custom OAuth credentials found. Leave blank to reuse them, or enter new credentials to replace.")
+                                : qsTr("Use your own Google Cloud Desktop OAuth credentials to authenticate directly via localhost without caldir.org.")
+                            font.pixelSize: 11
+                            color: dlg.mutedColor
+                            wrapMode: Text.Wrap
+                        }
+
+                        RenInput {
+                            id: customClientIdField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Google OAuth Client ID")
+                        }
+
+                        RenInput {
+                            id: customClientSecretField
+                            Layout.fillWidth: true
+                            echoMode: TextInput.Password
+                            placeholderText: qsTr("Google OAuth Client Secret")
+                        }
+                    }
+                }
+
+                // Dynamic credential fields (for iCloud / CalDAV / Webcal)
+                ColumnLayout {
+                    visible: backend.connectFields.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Repeater {
+                        model: backend.connectFields
+                        delegate: RenInput {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            placeholderText: modelData.label
+                            echoMode: modelData.secret ? TextInput.Password : TextInput.Normal
+                            onTextEdited: {
+                                const next = Object.assign({}, dlg.dynamicCredValues)
+                                next[modelData.id] = text
+                                dlg.dynamicCredValues = next
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.connectMessage !== ""
+                        ? backend.connectMessage
+                        : qsTr("Uses your existing caldir provider configuration and sessions.")
+                    font.pixelSize: 11
+                    color: backend.connectMessage !== "" && !backend.connectingAccount && !backend.connectSucceeded
+                        ? (theme.colors.red || "#e46876")
+                        : dlg.mutedColor
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: dlg.borderColor
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.topMargin: 12
+                Layout.bottomMargin: 12
+                spacing: 8
+
+                Item { Layout.fillWidth: true }
+
+                RenButton {
+                    text: qsTr("Cancel")
+                    variant: "ghost"
+                    uppercase: true
+                    onClicked: connectModal.close()
+                }
+
+                RenButton {
+                    text: backend.connectingAccount ? qsTr("Connecting...") : qsTr("Connect")
+                    variant: "primary"
+                    uppercase: true
+                    enabled: !backend.connectingAccount && connectModal.googleCredsValid
+                    onClicked: dlg.startConnect()
                 }
             }
         }

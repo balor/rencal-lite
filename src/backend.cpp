@@ -14,6 +14,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QRunnable>
 #include <QSet>
 #include <QUrl>
@@ -245,6 +246,38 @@ QVariantList Backend::writableCalendars() const {
     return list;
 }
 
+static QString caldirProvidersConfigDir() {
+    const QString cfgBase = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    return QDir(cfgBase).filePath(QStringLiteral("caldir/providers"));
+}
+
+static bool accountUsesLocalAuth(const QString &provider, const QString &account) {
+    if (provider.isEmpty() || account.isEmpty())
+        return false;
+    const QString sessionPath = QDir(caldirProvidersConfigDir())
+        .filePath(QStringLiteral("%1/session/%2.toml").arg(provider, account));
+    QFile f(sessionPath);
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString content = QString::fromUtf8(f.readAll());
+        if (content.contains(QStringLiteral("auth_mode = \"local\"")))
+            return true;
+        if (content.contains(QStringLiteral("auth_mode = \"hosted\"")))
+            return false;
+    }
+    if (provider == QStringLiteral("google")) {
+        const QString appCfg = QDir(caldirProvidersConfigDir())
+            .filePath(QStringLiteral("google/app_config.toml"));
+        return QFileInfo::exists(appCfg);
+    }
+    return false;
+}
+
+bool Backend::hasSavedGoogleOAuthConfig() const {
+    const QString appCfg = QDir(caldirProvidersConfigDir())
+        .filePath(QStringLiteral("google/app_config.toml"));
+    return QFileInfo::exists(appCfg);
+}
+
 QVariantList Backend::accounts() const {
     QHash<QString, QVariantMap> byKey;
     QStringList order;
@@ -258,6 +291,7 @@ QVariantList Backend::accounts() const {
                 {"provider", c.provider},
                 {"account", c.account},
                 {"calendarCount", 0},
+                {"localAuth", accountUsesLocalAuth(c.provider, c.account)},
             });
         }
         auto m = byKey.value(key);
@@ -1673,6 +1707,7 @@ void Backend::connectAccount(const QString &provider, bool hosted, const QVarian
     if (!m_bridge || provider.isEmpty() || m_connectingAccount)
         return;
     m_connectingAccount = true;
+    m_connectSucceeded = false;
     m_connectMessage = tr("Connecting...");
     m_connectFields.clear();
     emit connectStateChanged();
@@ -1700,6 +1735,7 @@ void Backend::connectAccount(const QString &provider, bool hosted, const QVarian
                 return;
             self->m_connectingAccount = false;
             if (!err.isEmpty()) {
+                self->m_connectSucceeded = false;
                 self->m_connectMessage = err;
                 emit self->connectStateChanged();
                 return;
@@ -1707,6 +1743,7 @@ void Backend::connectAccount(const QString &provider, bool hosted, const QVarian
             const QJsonObject data = env.value("data").toObject();
             const QString status = data.value("status").toString();
             if (status == QStringLiteral("needs_credentials")) {
+                self->m_connectSucceeded = false;
                 self->m_connectFields.clear();
                 for (const auto &v : data.value("fields").toArray()) {
                     const auto fo = v.toObject();
@@ -1722,18 +1759,30 @@ void Backend::connectAccount(const QString &provider, bool hosted, const QVarian
             }
             const int added = data.value("added_calendars").toInt();
             self->m_connectFields.clear();
-            self->m_connectMessage = tr("Connected (%1 calendars added).").arg(added);
+            self->m_connectSucceeded = true;
+            self->m_connectMessage = added > 0
+                ? tr("Connected (%1 calendars added).").arg(added)
+                : tr("Account reconnected.");
             emit self->connectStateChanged();
+            if (self->m_errorSuggestsReconnect)
+                self->clearError();
             self->loadSnapshotAndEvents();
-            if (added > 0)
-                self->syncNow();
+            self->syncNow();
         }, Qt::QueuedConnection);
     }));
+}
+
+void Backend::reconnectAccount(const QString &provider, const QString &account) {
+    if (!m_bridge || provider.isEmpty() || m_connectingAccount)
+        return;
+    const bool hosted = !accountUsesLocalAuth(provider, account);
+    connectAccount(provider, hosted, {});
 }
 
 void Backend::clearConnectState() {
     m_connectMessage.clear();
     m_connectFields.clear();
+    m_connectSucceeded = false;
     emit connectStateChanged();
 }
 

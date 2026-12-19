@@ -52,6 +52,8 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList availableProviders READ availableProviders NOTIFY settingsChanged)
     Q_PROPERTY(QVariantList pendingMassDeletes READ pendingMassDeletes NOTIFY syncingChanged)
     Q_PROPERTY(bool connectingAccount READ connectingAccount NOTIFY connectStateChanged)
+    Q_PROPERTY(bool connectSucceeded READ connectSucceeded NOTIFY connectStateChanged)
+    Q_PROPERTY(bool hasSavedGoogleOAuthConfig READ hasSavedGoogleOAuthConfig NOTIFY connectStateChanged)
     Q_PROPERTY(QString connectMessage READ connectMessage NOTIFY connectStateChanged)
     Q_PROPERTY(QVariantList connectFields READ connectFields NOTIFY connectStateChanged)
     Q_PROPERTY(QVariantMap importPreview READ importPreview NOTIFY importStateChanged)
@@ -113,6 +115,8 @@ public:
     QStringList availableProviders() const { return m_providers; }
     QVariantList pendingMassDeletes() const { return m_pendingMassDeletes; }
     bool connectingAccount() const { return m_connectingAccount; }
+    bool connectSucceeded() const { return m_connectSucceeded; }
+    bool hasSavedGoogleOAuthConfig() const;
     QString connectMessage() const { return m_connectMessage; }
     QVariantList connectFields() const { return m_connectFields; }
     QVariantMap importPreview() const { return m_importPreview; }
@@ -200,6 +204,7 @@ public:
     Q_INVOKABLE void setDefaultCalendar(const QString &slug);
     Q_INVOKABLE void deleteAccount(const QString &provider, const QString &account);
     Q_INVOKABLE void connectAccount(const QString &provider, bool hosted, const QVariantMap &credentials);
+    Q_INVOKABLE void reconnectAccount(const QString &provider, const QString &account);
     Q_INVOKABLE void clearConnectState();
     Q_INVOKABLE void setTimeFormat(const QString &fmt);
     Q_INVOKABLE void setFirstDayOfWeek(const QString &day);
@@ -283,6 +288,7 @@ private:
     bool m_errorSuggestsReconnect = false;
     QVariantList m_pendingMassDeletes;
     bool m_connectingAccount = false;
+    bool m_connectSucceeded = false;
     QString m_connectMessage;
     QVariantList m_connectFields;
     QVariantMap m_importPreview;
