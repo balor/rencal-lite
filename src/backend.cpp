@@ -374,11 +374,50 @@ void Backend::setAutoSyncDelaysForTesting(int debounceMs, int maxWaitMs) {
     m_autoSyncMaxWait.setInterval(maxWaitMs);
 }
 
+static QString summarizeSyncFailureMessage(const QString &rawMessage) {
+    QString msg = rawMessage.trimmed();
+    // Extract concise error text from embedded Google / HTTP JSON payloads.
+    const int jsonStart = msg.indexOf(QLatin1Char('{'));
+    if (jsonStart >= 0) {
+        const QString prefix = msg.left(jsonStart).trimmed()
+            .remove(QRegularExpression(QStringLiteral("[,:\\s]+message:\\s*$"), QRegularExpression::CaseInsensitiveOption))
+            .trimmed();
+        const QJsonDocument doc = QJsonDocument::fromJson(msg.mid(jsonStart).toUtf8());
+        if (doc.isObject()) {
+            const QJsonObject root = doc.object();
+            const QJsonObject errObj = root.value(QStringLiteral("error")).isObject()
+                ? root.value(QStringLiteral("error")).toObject()
+                : root;
+            QString detail = errObj.value(QStringLiteral("message")).toString().trimmed();
+            const QString status = errObj.value(QStringLiteral("status")).toString().trimmed();
+            if (detail.isEmpty() && errObj.value(QStringLiteral("errors")).isArray()) {
+                const QJsonArray errs = errObj.value(QStringLiteral("errors")).toArray();
+                if (!errs.isEmpty() && errs.first().isObject())
+                    detail = errs.first().toObject().value(QStringLiteral("message")).toString().trimmed();
+            }
+            if (!detail.isEmpty()) {
+                QString clean = prefix.isEmpty() ? detail : QStringLiteral("%1 — %2").arg(prefix, detail);
+                if (!status.isEmpty() && !clean.contains(status, Qt::CaseInsensitive))
+                    clean += QStringLiteral(" (%1)").arg(status);
+                msg = clean;
+            }
+        }
+    }
+    return msg.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
+}
+
 void Backend::setError(const QString &msg) {
-    if (m_errorMessage != msg) {
-        m_errorMessage = msg;
+    const QString clean = msg.trimmed().isEmpty()
+        ? QString()
+        : QString(msg).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
+    if (m_errorMessage != clean) {
+        m_errorMessage = clean;
         emit errorMessageChanged();
     }
+}
+
+void Backend::clearError() {
+    setError({});
 }
 
 void Backend::reload() {
@@ -1321,7 +1360,23 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
                     self->setError({});
                 } else {
                     self->m_syncStatusText = tr("Sync completed with %1 errors").arg(failures.size());
-                    self->setError(failures.first().toObject().value("message").toString());
+                    const QJsonObject firstFail = failures.first().toObject();
+                    const QString slug = firstFail.value(QStringLiteral("calendar_slug")).toString();
+                    QString calLabel = slug;
+                    for (const CalendarInfo &c : self->m_calendars) {
+                        if (c.slug == slug && !c.name.isEmpty()) {
+                            calLabel = c.name;
+                            break;
+                        }
+                    }
+                    const QString detail = summarizeSyncFailureMessage(
+                        firstFail.value(QStringLiteral("message")).toString());
+                    QString banner = calLabel.isEmpty()
+                        ? detail
+                        : QStringLiteral("%1: %2").arg(calLabel, detail);
+                    if (failures.size() > 1)
+                        banner += QStringLiteral(" (%1)").arg(tr("+%1 more").arg(failures.size() - 1));
+                    self->setError(banner);
                 }
                 if (changedCalendars > 0)
                     self->loadEventsForCurrentRange();

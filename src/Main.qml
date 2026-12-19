@@ -324,24 +324,52 @@ ApplicationWindow {
                     }
                 }
 
-                // Error banner
+                // Error banner (single-line clipped with full tooltip + dismiss button)
                 Rectangle {
                     visible: backend.errorMessage !== ""
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 32
+                    Layout.preferredHeight: 34
+                    clip: true
                     color: Qt.alpha(theme.colors.red || "#c34043", 0.20)
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: Qt.alpha(theme.colors.red || "#c34043", 0.45)
+                    }
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
-                        anchors.rightMargin: 12
+                        anchors.rightMargin: 8
+                        spacing: 8
 
                         Label {
                             Layout.fillWidth: true
                             text: backend.errorMessage
                             font.pixelSize: 12
                             color: theme.foreground
+                            maximumLineCount: 1
                             elide: Text.ElideRight
+
+                            HoverHandler { id: errBannerHover }
+                            ToolTip.visible: errBannerHover.hovered && truncated
+                            ToolTip.delay: 350
+                            ToolTip.text: backend.errorMessage
+                        }
+
+                        RenButton {
+                            iconName: "close"
+                            iconSize: 13
+                            variant: "ghost"
+                            Layout.preferredWidth: 26
+                            Layout.preferredHeight: 26
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Dismiss")
+                            onClicked: backend.clearError()
                         }
                     }
                 }

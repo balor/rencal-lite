@@ -178,6 +178,7 @@ public:
     Q_INVOKABLE void onWindowDeactivated();
     Q_INVOKABLE void confirmMassDeleteSync();
     Q_INVOKABLE void dismissMassDeleteSync();
+    Q_INVOKABLE void clearError();
     Q_INVOKABLE void previewIcsFile(const QString &filePathOrUrl);
     Q_INVOKABLE void importIcsFile(const QString &filePathOrUrl, const QString &calendarSlug);
     Q_INVOKABLE void clearImportState();
