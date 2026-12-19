@@ -144,16 +144,7 @@ Dialog {
 
     function recurrenceLabel(ev) {
         if (!ev || !ev.isRecurring) return ""
-        const desc = backend.describeRrule(ev.rrule || "", ev.startDate || "")
-        if (desc && desc !== "")
-            return qsTr("Repeats: %1").arg(desc)
-        return qsTr("Recurring")
-    }
-
-    function hasSeparateOrganizer() {
-        const orgName = (currentEvent.organizerName || "").trim()
-        const calName = (currentEvent.calendarName || "").trim()
-        return orgName !== "" && orgName.toLowerCase() !== calName.toLowerCase()
+        return backend.describeRrule(ev.rrule || "", ev.startDate || "") || qsTr("Recurring")
     }
 
     function isGroupOrRoomEmail(email) {
@@ -161,22 +152,30 @@ Dialog {
         return e.indexOf("@group.calendar.google.com") >= 0 || e.indexOf("@resource.calendar.google.com") >= 0
     }
 
-    function primaryCalendarLine() {
-        const orgName = (currentEvent.organizerName || "").trim()
-        const calName = (currentEvent.calendarName || "").trim()
-        if (hasSeparateOrganizer())
-            return orgName
-        return calName
+    function displayLocation() {
+        const loc = (currentEvent.location || "").trim()
+        const room = isGroupOrRoomEmail(currentEvent.organizerEmail)
+            ? (currentEvent.organizerName || "").trim()
+            : ""
+        if (loc !== "" && room !== "" && loc.toLowerCase().indexOf(room.toLowerCase()) < 0)
+            return room + " · " + loc
+        return loc !== "" ? loc : room
     }
 
-    function secondaryCalendarLine() {
+    function externalOrganizerLine() {
         const orgEmail = (currentEvent.organizerEmail || "").trim()
+        const orgName = (currentEvent.organizerName || "").trim()
         const calName = (currentEvent.calendarName || "").trim()
-        if (hasSeparateOrganizer())
-            return calName !== "" ? qsTr("Calendar: %1").arg(calName) : ""
-        if (orgEmail !== "" && !isGroupOrRoomEmail(orgEmail) && orgEmail.toLowerCase() !== calName.toLowerCase())
-            return qsTr("Organized by %1").arg(orgEmail)
-        return ""
+        if (orgEmail === "" || isGroupOrRoomEmail(orgEmail))
+            return ""
+        if (orgEmail.toLowerCase() === calName.toLowerCase())
+            return ""
+        const atts = currentEvent.attendees || []
+        for (let i = 0; i < atts.length; ++i) {
+            if ((atts[i].email || "").toLowerCase() === orgEmail.toLowerCase())
+                return ""
+        }
+        return qsTr("Organized by %1").arg(orgName !== "" ? orgName : orgEmail)
     }
 
     Timer {
@@ -605,13 +604,6 @@ Dialog {
         implicitWidth: dlg.editMode ? 488 : 452
         spacing: 0
 
-        // Top calendar color accent bar
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 3
-            color: dlg.activeEventColor
-        }
-
         // ============================================================
         // VIEW MODE — Google Calendar inspired 2-column detail card
         // ============================================================
@@ -620,35 +612,39 @@ Dialog {
             Layout.fillWidth: true
             spacing: 0
 
-            // Top bar: calendar badge on the left, Edit / Duplicate / Delete / Close on the right
+            // Top bar: single consolidated calendar badge on the left, actions on the right
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 10
+                Layout.topMargin: 12
                 Layout.leftMargin: 18
                 Layout.rightMargin: 10
                 spacing: 4
 
-                // Calendar identity badge
+                // Calendar identity badge (elides cleanly on long names, full name in tooltip)
                 Rectangle {
                     visible: (dlg.currentEvent.calendarName || "") !== ""
-                    Layout.maximumWidth: 260
-                    implicitWidth: calBadgeRow.implicitWidth + 14
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 64
+                    Layout.preferredWidth: calBadgeRow.implicitWidth + 16
+                    Layout.maximumWidth: calBadgeRow.implicitWidth + 16
                     implicitHeight: 24
                     radius: 0
-                    color: Qt.alpha(dlg.activeEventColor, 0.14)
+                    color: dlg.surfaceBg
                     border.width: 1
-                    border.color: Qt.alpha(dlg.activeEventColor, 0.48)
+                    border.color: dlg.borderColor
 
                     HoverHandler { id: calBadgeHover }
                     ToolTip.visible: calBadgeHover.hovered
                     ToolTip.delay: 200
-                    ToolTip.text: qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
+                    ToolTip.text: dlg.currentEvent.readOnly
+                        ? qsTr("Calendar: %1").arg((dlg.currentEvent.calendarName || "") + " (" + qsTr("Read-only") + ")")
+                        : qsTr("Calendar: %1").arg(dlg.currentEvent.calendarName || "")
 
                     RowLayout {
                         id: calBadgeRow
                         anchors.fill: parent
-                        anchors.leftMargin: 7
-                        anchors.rightMargin: 7
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
                         spacing: 6
 
                         RenIcon {
@@ -662,7 +658,7 @@ Dialog {
                             text: dlg.currentEvent.calendarName || ""
                             font.pixelSize: 11
                             font.weight: Font.Medium
-                            color: theme.foreground
+                            color: Qt.alpha(theme.foreground, 0.88)
                             elide: Text.ElideRight
                         }
 
@@ -675,7 +671,11 @@ Dialog {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.minimumWidth: 0
+                }
 
                 RenButton {
                     visible: !dlg.currentEvent.readOnly
@@ -888,9 +888,11 @@ Dialog {
                     }
                 }
 
-                // 3. Location
+                // 3. Location / Room (includes Google room/group-calendar resources)
                 RowLayout {
-                    visible: (dlg.currentEvent.location || "") !== ""
+                    id: locationRow
+                    readonly property string locText: dlg.displayLocation()
+                    visible: locText !== ""
                     Layout.fillWidth: true
                     spacing: 12
 
@@ -909,7 +911,7 @@ Dialog {
 
                     Label {
                         Layout.fillWidth: true
-                        text: dlg.currentEvent.location || ""
+                        text: locationRow.locText
                         font.pixelSize: 13
                         color: theme.foreground
                         wrapMode: Text.Wrap
@@ -925,7 +927,7 @@ Dialog {
                         ToolTip.delay: 350
                         ToolTip.text: qsTr("Copy location")
                         onClicked: {
-                            backend.copyToClipboard(dlg.currentEvent.location || "")
+                            backend.copyToClipboard(locationRow.locText)
                             dlg.copiedLocation = true
                             copyResetTimer.restart()
                         }
@@ -1181,9 +1183,11 @@ Dialog {
                     }
                 }
 
-                // 7. Calendar / Room / Organizer (bottom detail row like Google Calendar)
+                // 7. External human organizer (only when not a room and not already in guests)
                 RowLayout {
-                    visible: dlg.primaryCalendarLine() !== ""
+                    id: organizerRow
+                    readonly property string orgText: dlg.externalOrganizerLine()
+                    visible: orgText !== ""
                     Layout.fillWidth: true
                     spacing: 12
 
@@ -1194,58 +1198,18 @@ Dialog {
 
                         RenIcon {
                             anchors.centerIn: parent
-                            name: "calendar"
+                            name: "users"
                             iconSize: 15
                             color: dlg.mutedColor
                         }
                     }
 
-                    ColumnLayout {
+                    Label {
                         Layout.fillWidth: true
-                        spacing: 3
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Rectangle {
-                                visible: !dlg.hasSeparateOrganizer()
-                                Layout.preferredWidth: 8
-                                Layout.preferredHeight: 8
-                                radius: 0
-                                color: dlg.activeEventColor
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: dlg.primaryCalendarLine()
-                                font.pixelSize: 13
-                                color: theme.foreground
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        RowLayout {
-                            visible: dlg.secondaryCalendarLine() !== ""
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Rectangle {
-                                visible: dlg.hasSeparateOrganizer()
-                                Layout.preferredWidth: 7
-                                Layout.preferredHeight: 7
-                                radius: 0
-                                color: dlg.activeEventColor
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: dlg.secondaryCalendarLine()
-                                font.pixelSize: 11
-                                color: dlg.mutedColor
-                                elide: Text.ElideRight
-                            }
-                        }
+                        text: organizerRow.orgText
+                        font.pixelSize: 12
+                        color: dlg.mutedColor
+                        elide: Text.ElideRight
                     }
                 }
             }
