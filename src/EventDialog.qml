@@ -28,6 +28,7 @@ Dialog {
     property int editEndMinutes: 600
     property bool editAllDay: false
     property string editCalendarSlug: ""
+    property string editEventColor: "" // "" = calendar color, or Google hex
     property string datePickerTarget: "start" // "start" | "end" | "until"
     property string timePickerTarget: "start" // "start" | "end"
 
@@ -67,13 +68,32 @@ Dialog {
             if (cals[i].slug === editCalendarSlug)
                 return cals[i]
         }
-        return cals.length > 0 ? cals[0] : ({ slug: "", name: "", color: theme.accent })
+        return cals.length > 0 ? cals[0] : ({ slug: "", name: "", color: theme.accent, provider: "" })
     }
+    readonly property bool supportsEventColor: !!(activeCalendarInfo && activeCalendarInfo.provider === "google")
     readonly property color activeEventColor: {
-        if (editMode && activeCalendarInfo && activeCalendarInfo.color)
-            return activeCalendarInfo.color
+        if (editMode) {
+            if (supportsEventColor && editEventColor !== "")
+                return editEventColor
+            if (activeCalendarInfo && activeCalendarInfo.color)
+                return activeCalendarInfo.color
+        }
         return currentEvent.color || theme.accent
     }
+
+    readonly property var googleEventColors: [
+        { name: "Tomato", hex: "#d50000" },
+        { name: "Flamingo", hex: "#e67c73" },
+        { name: "Tangerine", hex: "#f4511e" },
+        { name: "Banana", hex: "#f6bf26" },
+        { name: "Sage", hex: "#33b679" },
+        { name: "Basil", hex: "#0b8043" },
+        { name: "Peacock", hex: "#039be5" },
+        { name: "Blueberry", hex: "#3f51b5" },
+        { name: "Lavender", hex: "#7986cb" },
+        { name: "Grape", hex: "#8e24aa" },
+        { name: "Graphite", hex: "#616161" }
+    ]
 
     readonly property var weekDayButtons: [
         { code: "MO", label: "M" },
@@ -395,6 +415,7 @@ Dialog {
             uid: "",
             calendarSlug: defaultSlug,
             color: defaultColor,
+            eventColor: "",
             summary: initialTitle || "",
             description: "",
             location: "",
@@ -588,6 +609,7 @@ Dialog {
             }
         }
         editCalendarSlug = chosenSlug
+        editEventColor = ev.eventColor || ""
 
         // Progressive disclosure: keep Create calm, auto-open sections that have data on Edit
         const hasCustomTz = (ev.tzid || "") !== "" && (ev.tzid || "") !== (backend.viewerTzid || "")
@@ -707,7 +729,8 @@ Dialog {
             rrule: currentRruleValue(),
             attendees: collectAttendeesEmails(),
             reminders: currentRemindersValue(),
-            tzid: tzField.text.trim()
+            tzid: tzField.text.trim(),
+            eventColor: supportsEventColor ? editEventColor : ""
         }
     }
 
@@ -2468,57 +2491,111 @@ Dialog {
                             Layout.fillWidth: true
                             spacing: 4
 
-                            // Calendar picker chip with real color square
-                            Rectangle {
-                                id: calPickerBtn
-                                implicitWidth: Math.min(parent.width, calPickerRow.implicitWidth + 16)
-                                implicitHeight: 30
-                                radius: 0
-                                color: calPickerHover.hovered ? dlg.hoverBg : "transparent"
-                                border.width: calPickerHover.hovered ? 1 : 0
-                                border.color: Qt.alpha(theme.foreground, 0.24)
+                            // Calendar picker chip + optional per-event Google color swatch
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
 
-                                RowLayout {
-                                    id: calPickerRow
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 6
-                                    anchors.rightMargin: 8
-                                    spacing: 8
+                                Rectangle {
+                                    id: calPickerBtn
+                                    Layout.maximumWidth: 330
+                                    implicitWidth: calPickerRow.implicitWidth + 16
+                                    implicitHeight: 30
+                                    radius: 0
+                                    color: calPickerHover.hovered ? dlg.hoverBg : "transparent"
+                                    border.width: calPickerHover.hovered ? 1 : 0
+                                    border.color: Qt.alpha(theme.foreground, 0.24)
 
-                                    Label {
-                                        Layout.maximumWidth: 320
-                                        text: dlg.activeCalendarInfo ? (dlg.activeCalendarInfo.name || "") : ""
-                                        font.pixelSize: 13
-                                        font.weight: Font.Medium
-                                        color: theme.foreground
-                                        elide: Text.ElideRight
+                                    RowLayout {
+                                        id: calPickerRow
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 6
+                                        anchors.rightMargin: 8
+                                        spacing: 8
+
+                                        Label {
+                                            Layout.maximumWidth: 260
+                                            text: dlg.activeCalendarInfo ? (dlg.activeCalendarInfo.name || "") : ""
+                                            font.pixelSize: 13
+                                            font.weight: Font.Medium
+                                            color: theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Rectangle {
+                                            visible: !dlg.supportsEventColor
+                                            Layout.preferredWidth: 10
+                                            Layout.preferredHeight: 10
+                                            radius: 0
+                                            color: dlg.activeCalendarInfo ? (dlg.activeCalendarInfo.color || theme.accent) : theme.accent
+                                        }
+
+                                        RenIcon {
+                                            name: "chevron-down"
+                                            iconSize: 11
+                                            color: dlg.mutedColor
+                                        }
                                     }
 
-                                    Rectangle {
-                                        Layout.preferredWidth: 10
-                                        Layout.preferredHeight: 10
-                                        radius: 0
-                                        color: dlg.activeEventColor
-                                    }
-
-                                    RenIcon {
-                                        name: "chevron-down"
-                                        iconSize: 11
-                                        color: dlg.mutedColor
+                                    HoverHandler { id: calPickerHover }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            const pt = calPickerBtn.mapToItem(Overlay.overlay, 0, calPickerBtn.height + 4)
+                                            calendarPicker.x = Math.max(8, Math.min(pt.x, Overlay.overlay.width - 260))
+                                            calendarPicker.y = Math.max(8, Math.min(pt.y, Overlay.overlay.height - 240))
+                                            calendarPicker.open()
+                                        }
                                     }
                                 }
 
-                                HoverHandler { id: calPickerHover }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        const pt = calPickerBtn.mapToItem(Overlay.overlay, 0, calPickerBtn.height + 4)
-                                        calendarPicker.x = Math.max(8, Math.min(pt.x, Overlay.overlay.width - 260))
-                                        calendarPicker.y = Math.max(8, Math.min(pt.y, Overlay.overlay.height - 240))
-                                        calendarPicker.open()
+                                // Per-event Google color swatch picker (Google calendars only)
+                                Rectangle {
+                                    id: evColorBtn
+                                    visible: dlg.supportsEventColor
+                                    implicitWidth: 42
+                                    implicitHeight: 30
+                                    radius: 0
+                                    color: evColorHover.hovered ? dlg.hoverBg : "transparent"
+                                    border.width: evColorHover.hovered ? 1 : 0
+                                    border.color: Qt.alpha(theme.foreground, 0.24)
+
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 5
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 12
+                                            Layout.preferredHeight: 12
+                                            radius: 0
+                                            color: dlg.activeEventColor
+                                        }
+
+                                        RenIcon {
+                                            name: "chevron-down"
+                                            iconSize: 10
+                                            color: dlg.mutedColor
+                                        }
+                                    }
+
+                                    HoverHandler { id: evColorHover }
+                                    ToolTip.visible: evColorHover.hovered
+                                    ToolTip.delay: 350
+                                    ToolTip.text: qsTr("Event color")
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            const pt = evColorBtn.mapToItem(Overlay.overlay, 0, evColorBtn.height + 4)
+                                            eventColorPicker.x = Math.max(8, Math.min(pt.x, Overlay.overlay.width - 210))
+                                            eventColorPicker.y = Math.max(8, Math.min(pt.y, Overlay.overlay.height - 160))
+                                            eventColorPicker.open()
+                                        }
                                     }
                                 }
+
+                                Item { Layout.fillWidth: true }
                             }
 
                             // Notifications summary subline -> expands multi-reminder editor
@@ -2735,6 +2812,8 @@ Dialog {
             const cals = backend.writableCalendars || []
             if (idx >= 0 && idx < cals.length) {
                 dlg.editCalendarSlug = cals[idx].slug
+                if (cals[idx].provider !== "google")
+                    dlg.editEventColor = ""
                 calendarPicker.close()
             }
         }
@@ -2823,6 +2902,128 @@ Dialog {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: calendarPicker.commitIndex(calPickRow.index)
+                }
+            }
+        }
+    }
+
+    // Per-event Google color swatch picker popup
+    Popup {
+        id: eventColorPicker
+        parent: Overlay.overlay
+        padding: 10
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Material.roundedScale: Material.NotRounded
+
+        background: Rectangle {
+            color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.06))
+            border.color: Qt.alpha(theme.foreground, 0.18)
+            border.width: 1
+            radius: 0
+        }
+
+        contentItem: ColumnLayout {
+            implicitWidth: 184
+            spacing: 8
+
+            // Reset to calendar default color
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                radius: 0
+                color: dlg.editEventColor === ""
+                    ? Qt.alpha(theme.accent, 0.22)
+                    : (defColHover.hovered ? dlg.hoverBg : "transparent")
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    spacing: 8
+
+                    Rectangle {
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
+                        radius: 0
+                        color: dlg.activeCalendarInfo ? (dlg.activeCalendarInfo.color || theme.accent) : theme.accent
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Calendar color")
+                        font.pixelSize: 12
+                        font.weight: dlg.editEventColor === "" ? Font.DemiBold : Font.Normal
+                        color: dlg.editEventColor === "" ? theme.accent : theme.foreground
+                    }
+
+                    RenIcon {
+                        visible: dlg.editEventColor === ""
+                        name: "check"
+                        iconSize: 11
+                        color: theme.accent
+                    }
+                }
+
+                HoverHandler { id: defColHover }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        dlg.editEventColor = ""
+                        eventColorPicker.close()
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: dlg.borderColor
+            }
+
+            // 11 official Google Calendar event colors
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 6
+                uniformCellWidths: true
+                columnSpacing: 6
+                rowSpacing: 6
+
+                Repeater {
+                    model: dlg.googleEventColors
+                    delegate: Rectangle {
+                        id: swCell
+                        required property var modelData
+                        readonly property bool isSel: dlg.editEventColor.toLowerCase() === modelData.hex.toLowerCase()
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        radius: 0
+                        color: modelData.hex
+                        border.width: isSel ? 2 : (swHover.hovered ? 1 : 0)
+                        border.color: theme.foreground
+
+                        RenIcon {
+                            visible: swCell.isSel
+                            anchors.centerIn: parent
+                            name: "check"
+                            iconSize: 12
+                            color: "#ffffff"
+                        }
+
+                        HoverHandler { id: swHover }
+                        ToolTip.visible: swHover.hovered
+                        ToolTip.delay: 350
+                        ToolTip.text: swCell.modelData.name
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                dlg.editEventColor = swCell.modelData.hex
+                                eventColorPicker.close()
+                            }
+                        }
+                    }
                 }
             }
         }

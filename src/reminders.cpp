@@ -2,12 +2,32 @@
 
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDateTime>
 #include <QVariantMap>
 
 ReminderScheduler::ReminderScheduler(QObject *parent)
-    : QObject(parent),
-      m_notifier(&ReminderScheduler::sendDbusNotification) {
+    : QObject(parent) {
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        bus.connect(
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("/org/freedesktop/Notifications"),
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("ActionInvoked"),
+            this,
+            SLOT(handleActionInvoked(quint32,QString)));
+        bus.connect(
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("/org/freedesktop/Notifications"),
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("NotificationClosed"),
+            this,
+            SLOT(handleNotificationClosed(quint32,quint32)));
+    }
+
     m_timer.setInterval(20 * 1000);
     connect(&m_timer, &QTimer::timeout, this, &ReminderScheduler::checkNow);
     m_timer.start();
@@ -28,14 +48,31 @@ void ReminderScheduler::setEnabled(bool enabled) {
 
 void ReminderScheduler::setNotifierForTest(NotifyFn fn) {
     m_notifier = std::move(fn);
+    m_actionNotifier = nullptr;
+}
+
+void ReminderScheduler::setActionNotifierForTest(ActionNotifyFn fn) {
+    m_actionNotifier = std::move(fn);
+    m_notifier = nullptr;
 }
 
 void ReminderScheduler::checkNow() {
     checkAt(QDateTime::currentMSecsSinceEpoch());
 }
 
+QString ReminderScheduler::joinActionLabel(const QString &url) {
+    const QString lower = url.toLower();
+    if (lower.contains(QStringLiteral("meet.google.com")))
+        return QStringLiteral("Join Google Meet");
+    if (lower.contains(QStringLiteral("zoom.us")))
+        return QStringLiteral("Join Zoom");
+    if (lower.contains(QStringLiteral("teams.microsoft.com")) || lower.contains(QStringLiteral("teams.live.com")))
+        return QStringLiteral("Join Teams");
+    return QStringLiteral("Join meeting");
+}
+
 int ReminderScheduler::checkAt(qint64 nowMs) {
-    if (!m_enabled || !m_notifier)
+    if (!m_enabled)
         return 0;
 
     constexpr qint64 kGraceWindowMs = 90 * 1000;
@@ -82,14 +119,48 @@ int ReminderScheduler::checkAt(qint64 nowMs) {
             if (!ev.location.isEmpty())
                 body += QStringLiteral(" · ") + ev.location;
 
-            m_notifier(title, body);
+            QStringList actions{QStringLiteral("default"), QStringLiteral("Open")};
+            if (!ev.conferenceUrl.isEmpty()) {
+                actions.append(QStringLiteral("join"));
+                actions.append(joinActionLabel(ev.conferenceUrl));
+            }
+
+            const NotificationTarget target{ev.key, ev.startDateStr, ev.conferenceUrl};
+            if (m_actionNotifier) {
+                const quint32 id = m_actionNotifier(title, body, actions);
+                if (id > 0)
+                    m_activeNotifications.insert(id, target);
+            } else if (m_notifier) {
+                m_notifier(title, body);
+            } else {
+                sendDbusNotification(title, body, actions, target);
+            }
             ++firedCount;
         }
     }
     return firedCount;
 }
 
-void ReminderScheduler::sendDbusNotification(const QString &title, const QString &body) {
+void ReminderScheduler::handleActionInvoked(quint32 id, const QString &actionKey) {
+    if (!m_activeNotifications.contains(id))
+        return;
+    const NotificationTarget target = m_activeNotifications.value(id);
+    if (actionKey == QStringLiteral("join") && !target.conferenceUrl.isEmpty()) {
+        emit joinMeetingRequested(target.conferenceUrl);
+    } else if (!target.eventKey.isEmpty()) {
+        emit openEventRequested(target.eventKey, target.dateKey);
+    }
+}
+
+void ReminderScheduler::handleNotificationClosed(quint32 id, quint32 /*reason*/) {
+    m_activeNotifications.remove(id);
+}
+
+void ReminderScheduler::sendDbusNotification(
+    const QString &title,
+    const QString &body,
+    const QStringList &actions,
+    const NotificationTarget &target) {
     QDBusInterface notify(
         QStringLiteral("org.freedesktop.Notifications"),
         QStringLiteral("/org/freedesktop/Notifications"),
@@ -101,14 +172,24 @@ void ReminderScheduler::sendDbusNotification(const QString &title, const QString
     QVariantMap hints;
     hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("rencal-qt"));
     hints.insert(QStringLiteral("category"), QStringLiteral("x-gnome.event"));
-    notify.asyncCall(
+    QDBusPendingCall call = notify.asyncCall(
         QStringLiteral("Notify"),
         QStringLiteral("renCal"),
         static_cast<quint32>(0),
         QStringLiteral("rencal-qt"),
         title,
         body,
-        QStringList{},
+        actions,
         hints,
-        8000);
+        10000);
+    auto *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, target] {
+        QDBusPendingReply<quint32> reply = *watcher;
+        if (reply.isValid()) {
+            const quint32 id = reply.value();
+            if (id > 0)
+                m_activeNotifications.insert(id, target);
+        }
+        watcher->deleteLater();
+    });
 }

@@ -128,6 +128,16 @@ Backend::Backend(
     m_autoSyncMaxWait.setInterval(12000);
     connect(&m_autoSyncMaxWait, &QTimer::timeout, this, &Backend::flushPendingSync);
 
+    connect(&m_reminders, &ReminderScheduler::joinMeetingRequested, this, &Backend::openExternalUrl);
+    connect(&m_reminders, &ReminderScheduler::openEventRequested, this, [this](const QString &eventKey, const QString &dateKey) {
+        if (!dateKey.isEmpty())
+            selectDate(dateKey);
+        if (!eventKey.isEmpty()) {
+            selectEvent(eventKey);
+            emit notificationOpenEventRequested(eventKey);
+        }
+    });
+
     // Pre-populate calendar structure immediately so the grid chrome renders on frame 0
     // while events cold-load in the background with animated skeletons.
     m_monthModel.rebuild(m_activeDate, m_activeDate, weekStartsMonday(), m_events);
@@ -239,6 +249,7 @@ QVariantList Backend::writableCalendars() const {
                 {"slug", c.slug},
                 {"name", c.name},
                 {"color", c.color},
+                {"provider", c.provider},
                 {"isDefault", c.slug == m_defaultCalendar},
             });
         }
@@ -977,6 +988,8 @@ void Backend::createEvent(const QVariantMap &input) {
         obj["rrule"] = input.value("rrule").toString();
     if (input.contains("tzid"))
         obj["tzid"] = input.value("tzid").toString();
+    if (input.contains("eventColor"))
+        obj["event_color"] = input.value("eventColor").toString();
     if (input.contains("attendees")) {
         QJsonArray arr;
         for (const QVariant &v : input.value("attendees").toList())
@@ -1058,6 +1071,8 @@ void Backend::updateEvent(const QVariantMap &input) {
         obj["rrule"] = input.value("rrule").toString();
     if (input.contains("tzid"))
         obj["tzid"] = input.value("tzid").toString();
+    if (input.contains("eventColor"))
+        obj["event_color"] = input.value("eventColor").toString();
     if (input.contains("recurrenceScope"))
         obj["recurrence_scope"] = input.value("recurrenceScope").toString();
     if (input.contains("attendees")) {

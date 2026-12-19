@@ -39,6 +39,13 @@ ApplicationWindow {
         function onIcsImportRequested(path) {
             importDialog.openForFile(path)
         }
+        function onNotificationOpenEventRequested(eventKey) {
+            win.raise()
+            win.requestActivate()
+            const ev = backend.eventByKey(eventKey)
+            if (ev && ev.key)
+                eventDialog.openForView(ev)
+        }
     }
 
     Shortcut { sequence: "Ctrl+B"; onActivated: backend.toggleSidebar() }

@@ -237,6 +237,7 @@ signals:
     void connectStateChanged();
     void importStateChanged();
     void icsImportRequested(const QString &path);
+    void notificationOpenEventRequested(const QString &eventKey);
 
 private:
     void loadSnapshotAndEvents();

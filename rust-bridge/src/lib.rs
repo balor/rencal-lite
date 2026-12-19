@@ -126,6 +126,7 @@ struct EventDto {
     start_time_label: String,
     end_time_label: String,
     color: String,
+    event_color: String,
     read_only: bool,
     is_recurring: bool,
     rrule: String,
@@ -156,6 +157,7 @@ struct CreateOrUpdateEventInput {
     reminders: Option<Vec<i64>>,
     tzid: Option<String>,
     recurrence_scope: Option<String>,
+    event_color: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -203,6 +205,43 @@ fn google_event_color(event: &Event) -> Option<&'static str> {
         .iter()
         .find(|(color_id, _)| *color_id == id)
         .map(|(_, hex)| *hex)
+}
+
+fn google_color_id_for_hex(hex: &str) -> Option<&'static str> {
+    let trimmed = hex.trim();
+    GOOGLE_EVENT_COLORS
+        .iter()
+        .find(|(_, h)| h.eq_ignore_ascii_case(trimmed))
+        .map(|(id, _)| *id)
+}
+
+fn apply_google_event_color(event: &mut Event, color: Option<&str>, allow_google_color: bool) {
+    if !allow_google_color {
+        event
+            .x_properties
+            .retain(|p| p.name != "X-GOOGLE-COLOR-ID");
+        return;
+    }
+    let Some(raw) = color else {
+        return;
+    };
+    event
+        .x_properties
+        .retain(|p| p.name != "X-GOOGLE-COLOR-ID");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(id) = google_color_id_for_hex(trimmed) {
+        event
+            .x_properties
+            .push(caldir_core::XProperty::new("X-GOOGLE-COLOR-ID", id));
+    }
+}
+
+fn is_google_calendar(cal: &Calendar) -> bool {
+    cal.remote_config()
+        .is_some_and(|rc| rc.provider_slug().as_str() == "google")
 }
 
 fn fallback_color(slug: &str) -> String {
@@ -444,6 +483,7 @@ fn to_event_dto(
         color: google_event_color(e)
             .unwrap_or(cal_color)
             .to_string(),
+        event_color: google_event_color(e).unwrap_or_default().to_string(),
         read_only,
         is_recurring,
         rrule,
@@ -1002,7 +1042,11 @@ fn apply_reminders(mins: &[i64]) -> Vec<Reminder> {
     out
 }
 
-fn apply_optional_fields(event: &mut Event, input: &CreateOrUpdateEventInput) {
+fn apply_optional_fields(
+    event: &mut Event,
+    input: &CreateOrUpdateEventInput,
+    allow_google_color: bool,
+) {
     event.summary = Some(input.summary.clone());
     event.description = input.description.clone().filter(|s| !s.is_empty());
     event.location = input.location.clone().filter(|s| !s.is_empty());
@@ -1023,6 +1067,7 @@ fn apply_optional_fields(event: &mut Event, input: &CreateOrUpdateEventInput) {
             event.recurrence = Some(Recurrence::new(trimmed));
         }
     }
+    apply_google_event_color(event, input.event_color.as_deref(), allow_google_color);
 }
 
 #[unsafe(no_mangle)]
@@ -1054,7 +1099,7 @@ pub extern "C" fn rencal_bridge_create_event(
 
     let mut event = Event::new(input.summary.clone(), start);
     event.end = Some(end);
-    apply_optional_fields(&mut event, &input);
+    apply_optional_fields(&mut event, &input, is_google_calendar(&calendar));
 
     let created = match calendar.create_event(event) {
         Ok(c) => c,
@@ -1151,7 +1196,7 @@ pub extern "C" fn rencal_bridge_update_event(
         let new_id = split_master.event_instance_id();
         if let Ok(Some(mut ce)) = calendar.event_by_instance_id(&new_id) {
             let mut updated = ce.event().clone();
-            apply_optional_fields(&mut updated, &input);
+            apply_optional_fields(&mut updated, &input, is_google_calendar(&calendar));
             updated.start = start;
             updated.end = Some(end);
             updated.last_modified = Some(Utc::now());
@@ -1176,7 +1221,7 @@ pub extern "C" fn rencal_bridge_update_event(
             .find(|ce| ce.event().uid.as_str() == uid_str && ce.event().recurrence.is_some())
         {
             let mut updated = master_ce.event().clone();
-            apply_optional_fields(&mut updated, &input);
+            apply_optional_fields(&mut updated, &input, is_google_calendar(&calendar));
             if id.recurrence_id().is_none() {
                 updated.start = start;
                 updated.end = Some(end);
@@ -1214,6 +1259,7 @@ pub extern "C" fn rencal_bridge_update_event(
         if moving {
             return err_json("Cannot move a single recurring instance to another calendar");
         }
+        let allow_google = is_google_calendar(&calendar);
         let res = calendar.update_recurring_instance(&id, |event| {
             event.summary = Some(input.summary.clone());
             event.description = input.description.clone().filter(|s| !s.is_empty());
@@ -1225,6 +1271,7 @@ pub extern "C" fn rencal_bridge_update_event(
             if let Some(ref mins) = input.reminders {
                 event.reminders = apply_reminders(mins);
             }
+            apply_google_event_color(event, input.event_color.as_deref(), allow_google);
             event.start = start;
             event.end = Some(end);
         });
@@ -1242,7 +1289,18 @@ pub extern "C" fn rencal_bridge_update_event(
     };
 
     let mut updated = existing.event().clone();
-    apply_optional_fields(&mut updated, &input);
+    let allow_color = if moving {
+        let new_slug = input.new_calendar_slug.as_ref().unwrap();
+        bridge
+            .caldir
+            .read()
+            .calendar(new_slug)
+            .map(|c| is_google_calendar(&c))
+            .unwrap_or(false)
+    } else {
+        is_google_calendar(&calendar)
+    };
+    apply_optional_fields(&mut updated, &input, allow_color);
     updated.start = start;
     updated.end = Some(end);
     updated.last_modified = Some(Utc::now());
@@ -2989,5 +3047,19 @@ print(json.dumps({{"status": "success", "data": []}}))
             .push(caldir_core::XProperty::new("X-GOOGLE-COLOR-ID", "11"));
         let overridden = to_event_dto(&ev, "work", "#63da38", None, false, false, None, true);
         assert_eq!(overridden.color, "#d50000");
+        assert_eq!(overridden.event_color, "#d50000");
+
+        // Writing & clearing Google event color via apply_google_event_color.
+        apply_google_event_color(&mut ev, Some("#F6BF26"), true);
+        assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), Some("5"));
+
+        apply_google_event_color(&mut ev, Some(""), true);
+        assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), None);
+
+        // Non-Google calendar strips any event color.
+        apply_google_event_color(&mut ev, Some("#d50000"), true);
+        assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), Some("11"));
+        apply_google_event_color(&mut ev, Some("#d50000"), false);
+        assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), None);
     }
 }

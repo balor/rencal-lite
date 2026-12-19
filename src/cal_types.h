@@ -41,6 +41,7 @@ struct EventItem {
     QString startTimeLabel;
     QString endTimeLabel;
     QString color;
+    QString eventColor;
     bool readOnly = false;
     bool isRecurring = false;
     QString rrule;
@@ -71,6 +72,7 @@ struct EventItem {
             {"startTimeLabel", startTimeLabel},
             {"endTimeLabel", endTimeLabel},
             {"color", color},
+            {"eventColor", eventColor},
             {"readOnly", readOnly},
             {"isRecurring", isRecurring},
             {"rrule", rrule},
@@ -107,6 +109,7 @@ struct EventItem {
         e.startTimeLabel = obj.value("start_time_label").toString();
         e.endTimeLabel = obj.value("end_time_label").toString();
         e.color = obj.value("color").toString();
+        e.eventColor = obj.value("event_color").toString();
         e.readOnly = obj.value("read_only").toBool();
         e.isRecurring = obj.value("is_recurring").toBool();
         e.rrule = obj.value("rrule").toString();

@@ -1491,6 +1491,48 @@ print(json.dumps({"status": "error", "error": err}))
         QVERIFY(!backend.errorSuggestsReconnect());
         backend.waitForIdle();
     }
+
+    void reminderSchedulerExposesDbusOpenAndJoinActions() {
+        ReminderScheduler sched;
+        QStringList firedActions;
+        quint32 nextId = 42;
+        sched.setActionNotifierForTest([&](const QString &, const QString &, const QStringList &actions) {
+            firedActions = actions;
+            return nextId++;
+        });
+
+        const qint64 nowMs = 1700000000000LL;
+        EventItem ev;
+        ev.key = "work:meet1";
+        ev.summary = "Design Review";
+        ev.startDateStr = "2026-12-19";
+        ev.startMs = nowMs + 10 * 60 * 1000;
+        ev.startTimeLabel = "14:00";
+        ev.conferenceUrl = "https://meet.google.com/abc-defg-hij";
+        ev.reminders = QVariantList{10};
+
+        QSignalSpy openSpy(&sched, &ReminderScheduler::openEventRequested);
+        QSignalSpy joinSpy(&sched, &ReminderScheduler::joinMeetingRequested);
+
+        sched.setEvents({ev});
+        QCOMPARE(sched.checkAt(nowMs), 1);
+        QVERIFY(firedActions.contains("default"));
+        QVERIFY(firedActions.contains("Open"));
+        QVERIFY(firedActions.contains("join"));
+        QVERIFY(firedActions.contains("Join Google Meet"));
+
+        sched.handleActionInvoked(42, "join");
+        QCOMPARE(joinSpy.count(), 1);
+        QCOMPARE(joinSpy.first().first().toString(), ev.conferenceUrl);
+
+        sched.handleActionInvoked(42, "default");
+        QCOMPARE(openSpy.count(), 1);
+        QCOMPARE(openSpy.first().first().toString(), ev.key);
+
+        sched.handleNotificationClosed(42, 1);
+        sched.handleActionInvoked(42, "join");
+        QCOMPARE(joinSpy.count(), 1);
+    }
 };
 
 QTEST_MAIN(renCalTests)
