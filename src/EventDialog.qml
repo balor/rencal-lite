@@ -2711,7 +2711,7 @@ Dialog {
         }
     }
 
-    // Color-coded destination calendar picker popup
+    // Color-coded destination calendar picker popup (with keyboard arrow navigation)
     Popup {
         id: calendarPicker
         parent: Overlay.overlay
@@ -2720,6 +2720,25 @@ Dialog {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         Material.roundedScale: Material.NotRounded
 
+        onOpened: {
+            const cals = backend.writableCalendars || []
+            let idx = 0
+            for (let i = 0; i < cals.length; ++i) {
+                if (cals[i].slug === dlg.editCalendarSlug) { idx = i; break }
+            }
+            calPickList.currentIndex = idx
+            calPickList.positionViewAtIndex(idx, ListView.Contain)
+            calPickList.forceActiveFocus()
+        }
+
+        function commitIndex(idx) {
+            const cals = backend.writableCalendars || []
+            if (idx >= 0 && idx < cals.length) {
+                dlg.editCalendarSlug = cals[idx].slug
+                calendarPicker.close()
+            }
+        }
+
         background: Rectangle {
             color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.06))
             border.color: Qt.alpha(theme.foreground, 0.18)
@@ -2727,62 +2746,83 @@ Dialog {
             radius: 0
         }
 
-        contentItem: ColumnLayout {
+        contentItem: ListView {
+            id: calPickList
             implicitWidth: 248
-            spacing: 2
+            implicitHeight: Math.min(240, count * 30)
+            clip: true
+            focus: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: backend.writableCalendars
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            Repeater {
-                model: backend.writableCalendars
-                delegate: Rectangle {
-                    id: calPickRow
-                    required property var modelData
-                    readonly property bool isSel: modelData.slug === dlg.editCalendarSlug
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 30
-                    radius: 0
-                    color: isSel
-                        ? Qt.alpha(theme.accent, 0.22)
-                        : (calPickHover.hovered ? dlg.hoverBg : "transparent")
+            Keys.onUpPressed: {
+                if (currentIndex > 0) {
+                    currentIndex -= 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+            }
+            Keys.onDownPressed: {
+                if (currentIndex + 1 < count) {
+                    currentIndex += 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+            }
+            Keys.onReturnPressed: calendarPicker.commitIndex(currentIndex)
+            Keys.onEnterPressed: calendarPicker.commitIndex(currentIndex)
+            Keys.onSpacePressed: calendarPicker.commitIndex(currentIndex)
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        spacing: 8
+            delegate: Rectangle {
+                id: calPickRow
+                required property var modelData
+                required property int index
+                readonly property bool isSel: modelData.slug === dlg.editCalendarSlug
+                readonly property bool isHighlighted: index === calPickList.currentIndex
+                width: calPickList.width
+                height: 30
+                radius: 0
+                color: isSel
+                    ? Qt.alpha(theme.accent, isHighlighted ? 0.32 : 0.22)
+                    : (isHighlighted || calPickHover.hovered ? dlg.hoverBg : "transparent")
 
-                        Rectangle {
-                            Layout.preferredWidth: 10
-                            Layout.preferredHeight: 10
-                            radius: 0
-                            color: calPickRow.modelData.color || theme.accent
-                        }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 8
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: calPickRow.modelData.name || calPickRow.modelData.slug
-                            font.pixelSize: 12
-                            font.weight: calPickRow.isSel ? Font.DemiBold : Font.Normal
-                            color: calPickRow.isSel ? theme.accent : theme.foreground
-                            elide: Text.ElideRight
-                        }
-
-                        RenIcon {
-                            visible: calPickRow.isSel
-                            name: "check"
-                            iconSize: 12
-                            color: theme.accent
-                        }
+                    Rectangle {
+                        Layout.preferredWidth: 10
+                        Layout.preferredHeight: 10
+                        radius: 0
+                        color: calPickRow.modelData.color || theme.accent
                     }
 
-                    HoverHandler { id: calPickHover }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            dlg.editCalendarSlug = calPickRow.modelData.slug
-                            calendarPicker.close()
-                        }
+                    Label {
+                        Layout.fillWidth: true
+                        text: calPickRow.modelData.name || calPickRow.modelData.slug
+                        font.pixelSize: 12
+                        font.weight: calPickRow.isSel ? Font.DemiBold : Font.Normal
+                        color: calPickRow.isSel ? theme.accent : theme.foreground
+                        elide: Text.ElideRight
                     }
+
+                    RenIcon {
+                        visible: calPickRow.isSel
+                        name: "check"
+                        iconSize: 12
+                        color: theme.accent
+                    }
+                }
+
+                HoverHandler {
+                    id: calPickHover
+                    onHoveredChanged: if (hovered) calPickList.currentIndex = calPickRow.index
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: calendarPicker.commitIndex(calPickRow.index)
                 }
             }
         }

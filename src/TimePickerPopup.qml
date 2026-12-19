@@ -81,7 +81,7 @@ Popup {
         }
         open()
 
-        // Scroll list to closest slot
+        // Scroll list to closest slot and sync keyboard highlight
         let targetIdx = 0
         for (let i = 0; i < out.length; ++i) {
             if (out[i].mins >= currentMins) {
@@ -89,7 +89,16 @@ Popup {
                 break
             }
         }
+        slotList.currentIndex = targetIdx
         slotList.positionViewAtIndex(targetIdx, ListView.Center)
+        slotList.forceActiveFocus()
+    }
+
+    function commitSlotIndex(idx) {
+        if (idx >= 0 && idx < slots.length) {
+            timePicked(slots[idx].mins)
+            close()
+        }
     }
 
     background: Rectangle {
@@ -109,6 +118,20 @@ Popup {
             implicitHeight: 28
             fontSize: 12
             placeholderText: "HH:MM"
+            Keys.onDownPressed: {
+                slotList.forceActiveFocus()
+                if (slotList.currentIndex + 1 < slotList.count) {
+                    slotList.currentIndex += 1
+                    slotList.positionViewAtIndex(slotList.currentIndex, ListView.Contain)
+                }
+            }
+            Keys.onUpPressed: {
+                slotList.forceActiveFocus()
+                if (slotList.currentIndex > 0) {
+                    slotList.currentIndex -= 1
+                    slotList.positionViewAtIndex(slotList.currentIndex, ListView.Contain)
+                }
+            }
             onAccepted: {
                 const parsed = picker.parseTypedTime(text)
                 if (parsed >= 0) {
@@ -123,20 +146,39 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 224
             clip: true
+            focus: true
             boundsBehavior: Flickable.StopAtBounds
             model: picker.slots
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+            Keys.onUpPressed: {
+                if (currentIndex > 0) {
+                    currentIndex -= 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+            }
+            Keys.onDownPressed: {
+                if (currentIndex + 1 < count) {
+                    currentIndex += 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+            }
+            Keys.onReturnPressed: picker.commitSlotIndex(currentIndex)
+            Keys.onEnterPressed: picker.commitSlotIndex(currentIndex)
+            Keys.onSpacePressed: picker.commitSlotIndex(currentIndex)
+
             delegate: Rectangle {
                 id: slotRow
                 required property var modelData
+                required property int index
                 readonly property bool isSel: modelData.mins === picker.selectedMinutes
+                readonly property bool isHighlighted: index === slotList.currentIndex
                 width: slotList.width
                 height: 28
                 radius: 0
                 color: isSel
-                    ? Qt.alpha(theme.accent, 0.24)
-                    : (slotHover.hovered ? picker.hoverBg : "transparent")
+                    ? Qt.alpha(theme.accent, isHighlighted ? 0.32 : 0.22)
+                    : (isHighlighted || slotHover.hovered ? picker.hoverBg : "transparent")
 
                 RowLayout {
                     anchors.fill: parent
@@ -161,7 +203,10 @@ Popup {
                     }
                 }
 
-                HoverHandler { id: slotHover }
+                HoverHandler {
+                    id: slotHover
+                    onHoveredChanged: if (hovered) slotList.currentIndex = slotRow.index
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
