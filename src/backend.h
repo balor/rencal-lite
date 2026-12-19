@@ -31,6 +31,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool initialLoading READ initialLoading NOTIFY initialLoadingChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    Q_PROPERTY(bool syncPending READ syncPending NOTIFY syncingChanged)
     Q_PROPERTY(QString syncStatusText READ syncStatusText NOTIFY syncingChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(int totalEventsLoaded READ totalEventsLoaded NOTIFY eventsLoaded)
@@ -89,6 +90,7 @@ public:
     bool loading() const { return m_loading; }
     bool initialLoading() const { return m_initialLoading; }
     bool syncing() const { return m_syncing; }
+    bool syncPending() const { return !m_pendingSyncSlugs.isEmpty() || m_pendingFullSync; }
     QString syncStatusText() const { return m_syncStatusText; }
     QString errorMessage() const { return m_errorMessage; }
     int totalEventsLoaded() const { return m_events.size(); }
@@ -173,6 +175,7 @@ public:
     Q_INVOKABLE void clearSearch();
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void onWindowFocused();
+    Q_INVOKABLE void onWindowDeactivated();
     Q_INVOKABLE void confirmMassDeleteSync();
     Q_INVOKABLE void dismissMassDeleteSync();
     Q_INVOKABLE void previewIcsFile(const QString &filePathOrUrl);
@@ -203,6 +206,7 @@ public:
 
     // Used by unit tests to wait for pending worker jobs cleanly.
     void waitForIdle();
+    void setAutoSyncDelaysForTesting(int debounceMs, int maxWaitMs);
     void setFocusSyncCooldownMs(qint64 ms) { m_focusSyncCooldownMs = ms; }
 
 signals:
@@ -248,6 +252,7 @@ private:
     QFileSystemWatcher m_watcher;
     QTimer m_watchDebounce;
     QTimer m_autoSyncDebounce;
+    QTimer m_autoSyncMaxWait;
     QSet<QString> m_pendingSyncSlugs;
     bool m_pendingFullSync = false;
 

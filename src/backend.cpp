@@ -120,8 +120,12 @@ Backend::Backend(
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_watchDebounce, qOverload<>(&QTimer::start));
 
     m_autoSyncDebounce.setSingleShot(true);
-    m_autoSyncDebounce.setInterval(250);
+    m_autoSyncDebounce.setInterval(3000);
     connect(&m_autoSyncDebounce, &QTimer::timeout, this, &Backend::flushPendingSync);
+
+    m_autoSyncMaxWait.setSingleShot(true);
+    m_autoSyncMaxWait.setInterval(12000);
+    connect(&m_autoSyncMaxWait, &QTimer::timeout, this, &Backend::flushPendingSync);
 
     // Pre-populate calendar structure immediately so the grid chrome renders on frame 0
     // while events cold-load in the background with animated skeletons.
@@ -328,6 +332,7 @@ bool Backend::isRemoteCalendar(const QString &slug) const {
 void Backend::scheduleAutoSyncForSlugs(const QStringList &slugs) {
     if (!m_bridge || !m_autoSyncEnabled || qEnvironmentVariableIsSet("RENCAL_NO_AUTO_SYNC"))
         return;
+    const bool wasPending = syncPending();
     bool addedAny = false;
     for (const QString &slug : slugs) {
         if (!slug.isEmpty() && isRemoteCalendar(slug)) {
@@ -337,11 +342,18 @@ void Backend::scheduleAutoSyncForSlugs(const QStringList &slugs) {
     }
     if (!addedAny)
         return;
-    if (!m_syncing)
+    if (!wasPending)
+        emit syncingChanged();
+    if (!m_syncing) {
         m_autoSyncDebounce.start();
+        if (!m_autoSyncMaxWait.isActive())
+            m_autoSyncMaxWait.start();
+    }
 }
 
 void Backend::flushPendingSync() {
+    m_autoSyncDebounce.stop();
+    m_autoSyncMaxWait.stop();
     if (!m_bridge || m_syncing)
         return;
     if (m_pendingFullSync) {
@@ -355,6 +367,11 @@ void Backend::flushPendingSync() {
         m_pendingSyncSlugs.clear();
         startSync(slugs);
     }
+}
+
+void Backend::setAutoSyncDelaysForTesting(int debounceMs, int maxWaitMs) {
+    m_autoSyncDebounce.setInterval(debounceMs);
+    m_autoSyncMaxWait.setInterval(maxWaitMs);
 }
 
 void Backend::setError(const QString &msg) {
@@ -1157,8 +1174,11 @@ void Backend::respondToInvite(
     const QString &status) {
     if (!m_bridge)
         return;
-    // Optimistically update RSVP state in-memory so the grid & dialog react in <1ms.
+    // Skip no-op RSVP clicks so re-clicking the active response doesn't write or sync.
     const QString key = calendarSlug + QLatin1Char(':') + eventId;
+    if (m_eventByKey.contains(key) && m_eventByKey.value(key).rsvp == status)
+        return;
+    // Optimistically update RSVP state in-memory so the grid & dialog react in <1ms.
     if (m_eventByKey.contains(key)) {
         EventItem ev = m_eventByKey.value(key);
         ev.rsvp = status;
@@ -1241,9 +1261,11 @@ void Backend::syncNow() {
         return;
     if (m_syncing) {
         m_pendingFullSync = true;
+        emit syncingChanged();
         return;
     }
     m_autoSyncDebounce.stop();
+    m_autoSyncMaxWait.stop();
     m_pendingSyncSlugs.clear();
     m_pendingFullSync = false;
     startSync({});
@@ -1305,7 +1327,13 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
                     self->loadEventsForCurrentRange();
             }
             emit self->syncingChanged();
-            self->flushPendingSync();
+            if (self->m_pendingFullSync) {
+                self->flushPendingSync();
+            } else if (!self->m_pendingSyncSlugs.isEmpty()) {
+                self->m_autoSyncDebounce.start();
+                if (!self->m_autoSyncMaxWait.isActive())
+                    self->m_autoSyncMaxWait.start();
+            }
         }, Qt::QueuedConnection);
     }));
 }
@@ -1720,6 +1748,13 @@ void Backend::onWindowFocused() {
     if (m_lastSyncFinishedTimer.isValid() && m_lastSyncFinishedTimer.elapsed() < m_focusSyncCooldownMs)
         return;
     syncNow();
+}
+
+void Backend::onWindowDeactivated() {
+    if (!m_bridge || !m_autoSyncEnabled || m_syncing)
+        return;
+    if (syncPending())
+        flushPendingSync();
 }
 
 QVariantList Backend::yearMonths(int year) const {

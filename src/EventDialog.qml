@@ -590,6 +590,7 @@ Dialog {
 
     function applyRsvp(status) {
         if (!currentEvent || !currentEvent.id) return
+        if (currentEvent.rsvp === status) return
         backend.respondToInvite(currentEvent.calendarSlug, currentEvent.id, status)
         const updated = Object.assign({}, currentEvent, { rsvp: status })
         currentEvent = updated

@@ -30,6 +30,8 @@ ApplicationWindow {
     onActiveChanged: {
         if (active)
             backend.onWindowFocused()
+        else
+            backend.onWindowDeactivated()
     }
 
     Connections {
@@ -191,8 +193,25 @@ ApplicationWindow {
                             variant: backend.syncing ? "info" : "ghost"
                             ToolTip.visible: hovered
                             ToolTip.delay: 350
-                            ToolTip.text: backend.syncing ? qsTr("Syncing...") : backend.syncStatusText
+                            ToolTip.text: backend.syncing
+                                ? qsTr("Syncing...")
+                                : (backend.syncPending
+                                    ? qsTr("Pending changes — syncing shortly (click to sync now)")
+                                    : backend.syncStatusText)
                             onClicked: if (!backend.syncing) backend.syncNow()
+
+                            // Subtle pending-changes dot while trailing auto-sync debounce counts down
+                            Rectangle {
+                                visible: backend.syncPending && !backend.syncing
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.topMargin: 5
+                                anchors.rightMargin: 5
+                                width: 6
+                                height: 6
+                                radius: 0
+                                color: theme.accent
+                            }
                         }
 
                         // Compact period title + nav when sidebar is collapsed
@@ -812,7 +831,8 @@ ApplicationWindow {
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()
-                        backend.respondToInvite(ev.calendarSlug, ev.id, "accepted")
+                        if (ev.rsvp !== "accepted")
+                            backend.respondToInvite(ev.calendarSlug, ev.id, "accepted")
                     }
                 }
                 RenButton {
@@ -824,7 +844,8 @@ ApplicationWindow {
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()
-                        backend.respondToInvite(ev.calendarSlug, ev.id, "tentative")
+                        if (ev.rsvp !== "tentative")
+                            backend.respondToInvite(ev.calendarSlug, ev.id, "tentative")
                     }
                 }
                 RenButton {
@@ -836,7 +857,8 @@ ApplicationWindow {
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()
-                        backend.respondToInvite(ev.calendarSlug, ev.id, "declined")
+                        if (ev.rsvp !== "declined")
+                            backend.respondToInvite(ev.calendarSlug, ev.id, "declined")
                     }
                 }
             }

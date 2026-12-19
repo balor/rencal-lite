@@ -915,6 +915,7 @@ else:
         };
 
         Backend backend(caldirCfg, rencalCfg, provDir);
+        backend.setAutoSyncDelaysForTesting(80, 400);
         QSignalSpy syncSpy(&backend, &Backend::syncingChanged);
         // Wait for startup auto-sync to complete.
         QTRY_VERIFY(syncSpy.count() >= 2);
@@ -965,6 +966,149 @@ else:
         QTRY_VERIFY_WITH_TIMEOUT(readLog().contains("delete_event"), 5000);
         QTRY_VERIFY(!backend.syncing());
         backend.waitForIdle();
+    }
+
+    void backendBatchesRapidMutationsFlushesOnBlurAndSkipsNoopRsvp() {
+        QTemporaryDir dir;
+        const QString calData = dir.filePath("calendars");
+        const QString provDir = dir.filePath("providers");
+        const QString stateFile = dir.filePath("remote_state.json");
+        const QString logFile = dir.filePath("rpc_log.txt");
+        QVERIFY(QDir().mkpath(calData + "/work/.caldir"));
+        QVERIFY(QDir().mkpath(provDir));
+
+        const QString provPath = provDir + "/caldir-provider-fake";
+        const QString script = QString(R"(#!/usr/bin/env python3
+import json, os, sys
+state_path = %1
+log_path = %2
+req = json.loads(sys.stdin.readline())
+cmd = req["command"]
+with open(log_path, "a") as lf:
+    lf.write(cmd + "\n")
+events = {}
+if os.path.exists(state_path):
+    with open(state_path) as sf:
+        events = json.load(sf)
+
+def extract_uid(ics):
+    for line in ics.splitlines():
+        if line.startswith("UID:"):
+            return line[4:].strip()
+    return "unknown"
+
+if cmd == "list_events":
+    print(json.dumps({"status": "success", "data": list(events.values())}))
+elif cmd in ("create_event", "update_event"):
+    ics = req["params"]["event"]
+    events[extract_uid(ics)] = ics
+    with open(state_path, "w") as sf:
+        json.dump(events, sf)
+    print(json.dumps({"status": "success", "data": ics}))
+elif cmd == "delete_event":
+    ics = req["params"]["event"]
+    events.pop(extract_uid(ics), None)
+    with open(state_path, "w") as sf:
+        json.dump(events, sf)
+    print(json.dumps({"status": "success", "data": None}))
+else:
+    print(json.dumps({"status": "error", "error": "unknown: " + cmd}))
+)").arg(QString("\"%1\"").arg(stateFile), QString("\"%1\"").arg(logFile));
+        QVERIFY(write(provPath, script.toUtf8()));
+        QFile::setPermissions(provPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        QVERIFY(write(
+            calData + "/work/.caldir/config.toml",
+            "name = \"Work\"\n[remote]\nprovider = \"fake\"\nfake_account = \"me@example.com\"\nfake_id = \"work\"\n"));
+        const QString caldirCfg = dir.filePath("caldir.toml");
+        QVERIFY(write(caldirCfg, QString("calendar_dir = \"%1\"\ntime_format = \"24h\"\n").arg(calData).toUtf8()));
+        const QString rencalCfg = dir.filePath("rencal.toml");
+
+        auto countCmd = [&](const QString &name) {
+            QFile f(logFile);
+            if (!f.open(QIODevice::ReadOnly))
+                return 0;
+            int n = 0;
+            const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+            for (const QString &l : lines) {
+                if (l == name)
+                    ++n;
+            }
+            return n;
+        };
+
+        Backend backend(caldirCfg, rencalCfg, provDir);
+        backend.setAutoSyncDelaysForTesting(350, 1200);
+        QSignalSpy syncSpy(&backend, &Backend::syncingChanged);
+        QTRY_VERIFY(syncSpy.count() >= 2);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+
+        const int baselineLists = countCmd("list_events");
+        const QString todayIso = QDate::currentDate().toString(Qt::ISODate);
+
+        // 1. Fire 3 rapid creates within the debounce window -> batched into a single sync run.
+        for (int i = 0; i < 3; ++i) {
+            backend.createEvent(QVariantMap{
+                {"calendarSlug", "work"},
+                {"summary", QString("Batch %1").arg(i)},
+                {"isAllDay", false},
+                {"startDate", todayIso},
+                {"endDate", todayIso},
+                {"startMinutes", (9 + i) * 60},
+                {"endMinutes", (10 + i) * 60},
+                {"attendees", QVariantList{"me@example.com"}},
+            });
+            QTest::qWait(40);
+        }
+        QTRY_VERIFY(backend.syncPending());
+        QTRY_COMPARE_WITH_TIMEOUT(countCmd("create_event"), 3, 5000);
+        QTRY_VERIFY(!backend.syncing());
+        QVERIFY(!backend.syncPending());
+        QCOMPARE(countCmd("list_events"), baselineLists + 1);
+        backend.waitForIdle();
+
+        // 2. Long debounce flushes immediately when window is deactivated (Alt+Tab away).
+        backend.setAutoSyncDelaysForTesting(10000, 30000);
+        backend.createEvent(QVariantMap{
+            {"calendarSlug", "work"},
+            {"summary", "Blur Flush"},
+            {"isAllDay", false},
+            {"startDate", todayIso},
+            {"endDate", todayIso},
+            {"startMinutes", 14 * 60},
+            {"endMinutes", 15 * 60},
+        });
+        QTRY_VERIFY(backend.syncPending());
+        QVERIFY(!backend.syncing());
+        backend.onWindowDeactivated();
+        QTRY_COMPARE_WITH_TIMEOUT(countCmd("create_event"), 4, 5000);
+        QTRY_VERIFY(!backend.syncing());
+        QVERIFY(!backend.syncPending());
+        backend.waitForIdle();
+
+        // 3. Re-clicking the same RSVP status is a no-op (no write, no pending sync).
+        backend.search("Batch 0");
+        auto *searchModel = qobject_cast<QAbstractItemModel *>(backend.searchModel());
+        QVERIFY(searchModel);
+        QTRY_COMPARE(searchModel->rowCount(), 1);
+        const QString evKey = searchModel->data(searchModel->index(0, 0), SearchModel::EventKeyRole).toString();
+        backend.selectEvent(evKey);
+        const QString evId = backend.selectedEvent().value("id").toString();
+
+        backend.respondToInvite("work", evId, "accepted");
+        QTRY_VERIFY(backend.syncPending());
+        backend.onWindowDeactivated();
+        QTRY_COMPARE_WITH_TIMEOUT(countCmd("update_event"), 1, 5000);
+        QTRY_VERIFY(!backend.syncing());
+        backend.waitForIdle();
+
+        // Clicking "accepted" again must not schedule a sync or call update_event.
+        backend.respondToInvite("work", evId, "accepted");
+        QTest::qWait(80);
+        QVERIFY(!backend.syncPending());
+        QVERIFY(!backend.syncing());
+        QCOMPARE(countCmd("update_event"), 1);
     }
 
     void backendHandlesRecurringScopesAndRsvp() {
