@@ -28,8 +28,8 @@ Popup {
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
     readonly property color surfaceBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.03))
-    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
-    readonly property color activeNavBg: Qt.alpha(theme.foreground, 0.10)
+    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.14)
+    readonly property color activeNavBg: Qt.alpha(theme.accent, 0.22)
     readonly property var colorSwatches: [
         "#7986cb", "#33b679", "#8e24aa", "#e67c73",
         "#f6bf26", "#f4511e", "#039be5", "#0b8043",
@@ -120,14 +120,23 @@ Popup {
                             radius: 0
                             color: active ? dlg.activeNavBg : (navHover.hovered ? dlg.hoverBg : "transparent")
 
+                            Rectangle {
+                                visible: navItem.active
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: 2
+                                color: theme.accent
+                            }
+
                             Label {
                                 anchors.fill: parent
                                 leftPadding: 10
                                 rightPadding: 10
                                 text: navItem.modelData.label
                                 font.pixelSize: 13
-                                font.weight: navItem.active ? Font.Medium : Font.Normal
-                                color: navItem.active ? theme.foreground : dlg.mutedColor
+                                font.weight: navItem.active ? Font.DemiBold : Font.Normal
+                                color: navItem.active ? theme.accent : (navHover.hovered ? theme.foreground : dlg.mutedColor)
                                 verticalAlignment: Text.AlignVCenter
                             }
 

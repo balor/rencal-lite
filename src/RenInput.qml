@@ -21,11 +21,11 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: 0
-        color: field.borderless ? "transparent" : Qt.alpha(theme.foreground, 0.05)
+        color: field.borderless ? "transparent" : Qt.alpha(theme.foreground, hoverHandler.hovered && !input.activeFocus ? 0.10 : 0.05)
         border.width: field.borderless ? 0 : 1
         border.color: input.activeFocus
             ? theme.accent
-            : Qt.alpha(theme.foreground, hoverHandler.hovered ? 0.24 : 0.15)
+            : Qt.alpha(theme.foreground, hoverHandler.hovered ? 0.36 : 0.15)
 
         Text {
             visible: input.text.length === 0 && field.placeholderText !== ""

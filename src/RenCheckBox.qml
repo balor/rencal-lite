@@ -26,11 +26,11 @@ AbstractButton {
             height: 16
             anchors.verticalCenter: parent.verticalCenter
             radius: 0
-            color: cb.checked ? cb.boxColor : "transparent"
+            color: cb.checked ? cb.boxColor : (cb.hovered ? Qt.alpha(theme.foreground, 0.14) : "transparent")
             border.width: 1
             border.color: cb.checked
                 ? cb.boxColor
-                : Qt.alpha(theme.foreground, cb.hovered ? 0.50 : 0.30)
+                : Qt.alpha(theme.foreground, cb.hovered ? 0.65 : 0.32)
 
             Label {
                 visible: cb.checked

@@ -15,8 +15,8 @@ Item {
     readonly property color monthBoundaryColor: Qt.alpha(theme.foreground, 0.34)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
     readonly property color weekendBg: Qt.alpha(theme.foreground, 0.04)
-    readonly property color selectedBg: Qt.alpha(theme.foreground, 0.14)
-    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
+    readonly property color selectedBg: Qt.alpha(theme.accent, 0.20)
+    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
     readonly property color todayColor: theme.colors.blue || theme.accent
 
     // Active drag state: "" | "move" | "create"
@@ -418,13 +418,13 @@ Item {
                                             radius: 0
                                             color: modelData.isAllDay
                                                 ? (isUnconfirmed
-                                                    ? "transparent"
-                                                    : Qt.tint(theme.background, Qt.alpha(evColor, evMouse.containsMouse || isSel ? 0.36 : 0.24)))
+                                                    ? (evMouse.containsMouse ? root.hoverBg : "transparent")
+                                                    : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.46 : (evMouse.containsMouse ? 0.40 : 0.24))))
                                                 : (isSel
-                                                    ? Qt.alpha(evColor, 0.28)
+                                                    ? Qt.alpha(evColor, 0.32)
                                                     : (evMouse.containsMouse ? root.hoverBg : "transparent"))
-                                            border.width: !isUnconfirmed && isSel ? 1 : 0
-                                            border.color: evColor
+                                            border.width: !isUnconfirmed && (isSel || (modelData.isAllDay && evMouse.containsMouse)) ? 1 : 0
+                                            border.color: isSel ? evColor : Qt.alpha(evColor, 0.78)
 
                                             DashedBorder {
                                                 visible: evPill.modelData.isAllDay && evPill.isUnconfirmed

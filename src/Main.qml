@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
-    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
+    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
     readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || importDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
@@ -808,6 +808,7 @@ ApplicationWindow {
                     text: qsTr("Yes")
                     fontSize: 11
                     variant: eventContextMenu.targetEvent.rsvp === "accepted" ? "active" : "secondary"
+                    activeColor: theme.colors.green || "#98bb6c"
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()
@@ -819,6 +820,7 @@ ApplicationWindow {
                     text: qsTr("Maybe")
                     fontSize: 11
                     variant: eventContextMenu.targetEvent.rsvp === "tentative" ? "active" : "secondary"
+                    activeColor: theme.colors.yellow || "#e6c384"
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()
@@ -830,6 +832,7 @@ ApplicationWindow {
                     text: qsTr("No")
                     fontSize: 11
                     variant: eventContextMenu.targetEvent.rsvp === "declined" ? "active" : "secondary"
+                    activeColor: theme.colors.red || "#e46876"
                     onClicked: {
                         const ev = eventContextMenu.targetEvent
                         eventContextMenu.close()

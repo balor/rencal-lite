@@ -23,8 +23,8 @@ Popup {
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.16)
     readonly property color dividerColor: Qt.alpha(theme.foreground, 0.08)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
-    readonly property color activeRowBg: Qt.alpha(theme.foreground, 0.10)
-    readonly property color hoverRowBg: Qt.alpha(theme.foreground, 0.05)
+    readonly property color activeRowBg: Qt.alpha(theme.accent, 0.20)
+    readonly property color hoverRowBg: Qt.alpha(theme.foreground, 0.13)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.04))
     readonly property bool hasQuery: searchField.text.trim().length >= 2
 

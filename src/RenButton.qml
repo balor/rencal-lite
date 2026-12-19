@@ -22,6 +22,7 @@ AbstractButton {
     }
     hoverEnabled: true
 
+    property color activeColor: theme.accent
     readonly property color fg: theme.foreground
     readonly property color accentColor: theme.accent
     readonly property color infoColor: theme.colors.blue || theme.accent
@@ -30,17 +31,17 @@ AbstractButton {
     readonly property color bgColor: {
         if (!enabled) return Qt.alpha(fg, 0.04)
         if (variant === "primary")
-            return down ? Qt.darker(accentColor, 1.12) : (hovered ? Qt.lighter(accentColor, 1.06) : accentColor)
+            return down ? Qt.darker(accentColor, 1.12) : (hovered ? Qt.lighter(accentColor, 1.10) : accentColor)
         if (variant === "destructive")
-            return down ? Qt.darker(dangerColor, 1.15) : (hovered ? Qt.lighter(dangerColor, 1.08) : dangerColor)
+            return down ? Qt.darker(dangerColor, 1.15) : (hovered ? Qt.lighter(dangerColor, 1.10) : dangerColor)
         if (variant === "info")
-            return Qt.alpha(infoColor, hovered ? 0.20 : 0.14)
+            return Qt.alpha(infoColor, hovered ? 0.28 : 0.18)
         if (variant === "active")
-            return hovered ? Qt.alpha(fg, 0.18) : Qt.alpha(fg, 0.14)
+            return Qt.alpha(activeColor, down ? 0.38 : (hovered ? 0.32 : 0.22))
         if (variant === "secondary")
-            return down ? Qt.alpha(fg, 0.14) : (hovered ? Qt.alpha(fg, 0.10) : Qt.alpha(fg, 0.06))
+            return down ? Qt.alpha(fg, 0.24) : (hovered ? Qt.alpha(fg, 0.16) : Qt.alpha(fg, 0.06))
         // ghost
-        return down ? Qt.alpha(fg, 0.12) : (hovered ? Qt.alpha(fg, 0.07) : "transparent")
+        return down ? Qt.alpha(fg, 0.22) : (hovered ? Qt.alpha(fg, 0.14) : "transparent")
     }
 
     readonly property color textColor: {
@@ -48,16 +49,21 @@ AbstractButton {
         if (variant === "primary") return theme.accentForeground
         if (variant === "destructive") return theme.background
         if (variant === "info") return infoColor
+        if (variant === "active") return activeColor
         return fg
     }
 
     background: Rectangle {
         radius: 0
         color: btn.bgColor
-        border.width: (btn.variant === "secondary" || btn.variant === "active" || btn.variant === "info") ? 1 : 0
+        border.width: (btn.variant === "secondary" || btn.variant === "active" || btn.variant === "info" || (btn.variant === "ghost" && (btn.hovered || btn.down))) ? 1 : 0
         border.color: btn.variant === "info"
-            ? Qt.alpha(btn.infoColor, 0.45)
-            : Qt.alpha(btn.fg, btn.variant === "active" ? 0.22 : 0.12)
+            ? Qt.alpha(btn.infoColor, btn.hovered ? 0.72 : 0.48)
+            : (btn.variant === "active"
+                ? Qt.alpha(btn.activeColor, btn.hovered ? 0.95 : 0.78)
+                : (btn.variant === "ghost"
+                    ? Qt.alpha(btn.fg, btn.down ? 0.32 : 0.24)
+                    : Qt.alpha(btn.fg, btn.hovered ? 0.34 : 0.15)))
     }
 
     contentItem: Item {
@@ -82,7 +88,7 @@ AbstractButton {
                 text: btn.text
                 color: btn.textColor
                 font.pixelSize: btn.fontSize
-                font.weight: btn.variant === "primary" || btn.variant === "active" ? Font.Medium : Font.Normal
+                font.weight: btn.variant === "primary" || btn.variant === "active" ? Font.DemiBold : Font.Normal
                 font.capitalization: btn.uppercase ? Font.AllUppercase : Font.MixedCase
                 anchors.verticalCenter: parent.verticalCenter
             }

@@ -1253,6 +1253,7 @@ Dialog {
                     iconSize: 12
                     text: qsTr("Yes")
                     variant: dlg.currentEvent.rsvp === "accepted" ? "active" : "secondary"
+                    activeColor: dlg.acceptedColor
                     uppercase: true
                     onClicked: dlg.applyRsvp("accepted")
                 }
@@ -1263,6 +1264,7 @@ Dialog {
                     iconSize: 12
                     text: qsTr("Maybe")
                     variant: dlg.currentEvent.rsvp === "tentative" ? "active" : "secondary"
+                    activeColor: dlg.tentativeColor
                     uppercase: true
                     onClicked: dlg.applyRsvp("tentative")
                 }
@@ -1273,6 +1275,7 @@ Dialog {
                     iconSize: 12
                     text: qsTr("No")
                     variant: dlg.currentEvent.rsvp === "declined" ? "active" : "secondary"
+                    activeColor: dlg.declinedColor
                     uppercase: true
                     onClicked: dlg.applyRsvp("declined")
                 }
@@ -1496,9 +1499,9 @@ Dialog {
                                 Material.roundedScale: Material.NotRounded
                                 background: Rectangle {
                                     radius: 0
-                                    color: Qt.alpha(theme.foreground, 0.05)
+                                    color: Qt.alpha(theme.foreground, rruleCombo.hovered ? 0.12 : 0.05)
                                     border.width: 1
-                                    border.color: dlg.borderColor
+                                    border.color: rruleCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                                 }
                             }
 
@@ -1553,9 +1556,9 @@ Dialog {
                                             }
                                             background: Rectangle {
                                                 radius: 0
-                                                color: Qt.alpha(theme.foreground, 0.05)
+                                                color: Qt.alpha(theme.foreground, customFreqCombo.hovered ? 0.12 : 0.05)
                                                 border.width: 1
-                                                border.color: dlg.borderColor
+                                                border.color: customFreqCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                                             }
                                         }
                                     }
@@ -1925,9 +1928,9 @@ Dialog {
                                 }
                                 background: Rectangle {
                                     radius: 0
-                                    color: Qt.alpha(theme.foreground, 0.05)
+                                    color: Qt.alpha(theme.foreground, reminderCombo.hovered ? 0.12 : 0.05)
                                     border.width: 1
-                                    border.color: dlg.borderColor
+                                    border.color: reminderCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                                 }
                             }
                         }
@@ -2003,9 +2006,9 @@ Dialog {
                             Material.roundedScale: Material.NotRounded
                             background: Rectangle {
                                 radius: 0
-                                color: Qt.alpha(theme.foreground, 0.05)
+                                color: Qt.alpha(theme.foreground, calCombo.hovered ? 0.12 : 0.05)
                                 border.width: 1
-                                border.color: dlg.borderColor
+                                border.color: calCombo.hovered ? Qt.alpha(theme.foreground, 0.36) : dlg.borderColor
                             }
                         }
                     }

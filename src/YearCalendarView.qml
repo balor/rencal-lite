@@ -10,7 +10,7 @@ Item {
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.14)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.45)
-    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.06)
+    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
 
     property int activeYear: parseInt(backend.activeDateKey.slice(0, 4), 10) || new Date().getFullYear()
     property var monthsData: []

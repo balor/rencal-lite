@@ -393,10 +393,10 @@ Item {
                                                 radius: 0
                                                 opacity: isUnconfirmed ? 0.55 : 1.0
                                                 color: isUnconfirmed
-                                                    ? "transparent"
-                                                    : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : 0.28))
-                                                border.width: !isUnconfirmed && isSel ? 1 : 0
-                                                border.color: evColor
+                                                    ? (adMouse.containsMouse ? Qt.alpha(theme.foreground, 0.14) : "transparent")
+                                                    : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.48 : (adMouse.containsMouse ? 0.42 : 0.28)))
+                                                border.width: !isUnconfirmed && (isSel || adMouse.containsMouse) ? 1 : 0
+                                                border.color: isSel ? evColor : Qt.alpha(evColor, 0.80)
 
                                                 DashedBorder {
                                                     visible: adBar.isUnconfirmed
@@ -419,7 +419,9 @@ Item {
                                                 }
 
                                                 MouseArea {
+                                                    id: adMouse
                                                     anchors.fill: parent
+                                                    hoverEnabled: true
                                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                     onClicked: function(mouse) {
                                                         if (mouse.button === Qt.RightButton) {
@@ -629,10 +631,10 @@ Item {
                                         opacity: isBeingResized ? 0.15 : (isBeingMoved ? 0.35 : (isUnconfirmed ? 0.55 : 1.0))
                                         radius: 0
                                         color: isUnconfirmed
-                                            ? "transparent"
-                                            : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.42 : (blockMouse.containsMouse ? 0.34 : 0.25)))
+                                            ? (blockMouse.containsMouse ? Qt.alpha(theme.foreground, 0.12) : "transparent")
+                                            : Qt.tint(theme.background, Qt.alpha(evColor, isSel ? 0.50 : (blockMouse.containsMouse ? 0.42 : 0.25)))
                                         border.width: isUnconfirmed ? 0 : 1
-                                        border.color: isSel ? evColor : theme.background
+                                        border.color: isSel ? evColor : (blockMouse.containsMouse ? Qt.alpha(evColor, 0.82) : theme.background)
 
                                         DashedBorder {
                                             visible: block.isUnconfirmed

@@ -13,8 +13,8 @@ Rectangle {
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.55)
-    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.05)
-    readonly property color selectedBg: Qt.alpha(theme.foreground, 0.14)
+    readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
+    readonly property color selectedBg: Qt.alpha(theme.accent, 0.24)
     readonly property color todayColor: theme.colors.blue || theme.accent
     readonly property color brandColor: theme.colors.red || theme.accent
 
@@ -195,6 +195,8 @@ Rectangle {
                                         : (miniCell.isSelected
                                             ? sidebar.selectedBg
                                             : (miniHover.hovered ? sidebar.hoverBg : "transparent"))
+                                    border.width: !miniCell.isToday && miniCell.isSelected ? 1 : 0
+                                    border.color: Qt.alpha(theme.accent, 0.72)
 
                                     Label {
                                         anchors.centerIn: parent
@@ -306,13 +308,13 @@ Rectangle {
                         opacity: rowItem.isUnconfirmed ? 0.5 : 1.0
                         color: rowItem.isAllDay
                             ? (rowItem.isUnconfirmed
-                                ? "transparent"
-                                : Qt.tint(theme.background, Qt.alpha(rowItem.evColor, rowItem.isEventSelected ? 0.36 : 0.22)))
+                                ? (rowHover.hovered ? sidebar.hoverBg : "transparent")
+                                : Qt.tint(theme.background, Qt.alpha(rowItem.evColor, rowItem.isEventSelected ? 0.44 : (rowHover.hovered ? 0.36 : 0.22))))
                             : (rowItem.isEventSelected
-                                ? Qt.alpha(rowItem.evColor, 0.24)
+                                ? Qt.alpha(rowItem.evColor, 0.28)
                                 : (rowHover.hovered ? sidebar.hoverBg : "transparent"))
-                        border.width: !rowItem.isUnconfirmed && rowItem.isEventSelected ? 1 : 0
-                        border.color: rowItem.evColor
+                        border.width: !rowItem.isUnconfirmed && (rowItem.isEventSelected || (rowItem.isAllDay && rowHover.hovered)) ? 1 : 0
+                        border.color: rowItem.isEventSelected ? rowItem.evColor : Qt.alpha(rowItem.evColor, 0.75)
 
                         DashedBorder {
                             visible: rowItem.isAllDay && rowItem.isUnconfirmed
