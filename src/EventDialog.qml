@@ -48,6 +48,8 @@ Dialog {
     property bool copiedConfLink: false
     property bool copiedLocation: false
     property bool copiedGuests: false
+    property bool copiedDesc: false
+    property bool viewDescExpanded: false
 
     readonly property color borderColor: Qt.alpha(theme.foreground, 0.15)
     readonly property color mutedColor: Qt.alpha(theme.foreground, 0.58)
@@ -290,6 +292,34 @@ Dialog {
         return qsTr("Organized by %1").arg(orgName !== "" ? orgName : orgEmail)
     }
 
+    function formatDescriptionHtml(raw) {
+        const s = (raw || "").trim()
+        if (s === "") return ""
+        const linkHex = dlg.meetColor.toString()
+        const stylePrefix = "<style>a { color: " + linkHex + "; text-decoration: underline; } p { margin: 0 0 6px 0; } ul, ol { margin: 4px 0 6px 16px; }</style>"
+        // Strip script/style blocks if any HTML came from external invites
+        const cleaned = s.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "")
+        const hasHtml = /<(a|br|p|div|ul|ol|li|b|strong|i|em|u|span|h[1-6])\b/i.test(cleaned)
+        if (hasHtml) {
+            return stylePrefix + cleaned.replace(/\r\n/g, "\n").replace(/\n/g, "<br/>")
+        }
+        // Plain text: escape HTML entities, linkify http(s) URLs, preserve newlines
+        const escaped = cleaned
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+        const linked = escaped.replace(/(https?:\/\/[^\s<>"']+)/gi, function(match) {
+            let url = match
+            let trail = ""
+            while (url.length > 0 && /[.,);:!?]$/.test(url)) {
+                trail = url.charAt(url.length - 1) + trail
+                url = url.slice(0, -1)
+            }
+            return "<a href=\"" + url + "\">" + url + "</a>" + trail
+        })
+        return stylePrefix + linked.replace(/\r\n/g, "\n").replace(/\n/g, "<br/>")
+    }
+
     Timer {
         id: copyResetTimer
         interval: 1500
@@ -297,6 +327,7 @@ Dialog {
             dlg.copiedConfLink = false
             dlg.copiedLocation = false
             dlg.copiedGuests = false
+            dlg.copiedDesc = false
         }
     }
 
@@ -318,6 +349,8 @@ Dialog {
         copiedConfLink = false
         copiedLocation = false
         copiedGuests = false
+        copiedDesc = false
+        viewDescExpanded = false
         populateFields(ev)
         open()
     }
@@ -860,14 +893,24 @@ Dialog {
                 }
             }
 
-            // Detail rows body
-            ColumnLayout {
+            // Detail rows body (scrollable when total event content is tall)
+            ScrollView {
+                id: viewBodyScroll
                 Layout.fillWidth: true
-                Layout.leftMargin: 18
-                Layout.rightMargin: 18
-                Layout.topMargin: 12
-                Layout.bottomMargin: 18
-                spacing: 16
+                Layout.preferredHeight: Math.min(560, viewBodyCol.implicitHeight + 30)
+                Layout.maximumHeight: 560
+                contentWidth: availableWidth
+                contentHeight: viewBodyCol.implicitHeight + 30
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+                ColumnLayout {
+                    id: viewBodyCol
+                    width: viewBodyScroll.availableWidth - 36
+                    x: 18
+                    y: 12
+                    spacing: 16
 
                 // 1. Title + formatted Date/Time + human Recurrence
                 ColumnLayout {
@@ -902,21 +945,31 @@ Dialog {
                             Layout.fillWidth: true
                             spacing: 4
 
-                            Label {
+                            TextEdit {
                                 Layout.fillWidth: true
+                                readOnly: true
+                                selectByMouse: true
+                                padding: 0
                                 text: dlg.currentEvent.summary || qsTr("(Untitled)")
                                 font.pixelSize: 18
                                 font.weight: Font.DemiBold
                                 color: theme.foreground
-                                wrapMode: Text.Wrap
+                                selectionColor: Qt.alpha(theme.accent, 0.35)
+                                selectedTextColor: theme.foreground
+                                wrapMode: TextEdit.Wrap
                             }
 
-                            Label {
+                            TextEdit {
                                 Layout.fillWidth: true
+                                readOnly: true
+                                selectByMouse: true
+                                padding: 0
                                 text: backend.formatEventDateTime(dlg.currentEvent)
                                 font.pixelSize: 13
                                 color: Qt.alpha(theme.foreground, 0.80)
-                                wrapMode: Text.Wrap
+                                selectionColor: Qt.alpha(theme.accent, 0.35)
+                                selectedTextColor: theme.foreground
+                                wrapMode: TextEdit.Wrap
                             }
                         }
                     }
@@ -1034,13 +1087,18 @@ Dialog {
                         }
                     }
 
-                    Label {
+                    TextEdit {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
+                        readOnly: true
+                        selectByMouse: true
+                        padding: 0
                         text: locationRow.locText
                         font.pixelSize: 13
                         color: theme.foreground
-                        wrapMode: Text.Wrap
+                        selectionColor: Qt.alpha(theme.accent, 0.35)
+                        selectedTextColor: theme.foreground
+                        wrapMode: TextEdit.Wrap
                     }
 
                     RenButton {
@@ -1214,8 +1272,11 @@ Dialog {
                                             }
                                         }
 
-                                        Label {
+                                        TextInput {
                                             Layout.fillWidth: true
+                                            readOnly: true
+                                            selectByMouse: true
+                                            clip: true
                                             text: (guestRow.modelData.name && guestRow.modelData.name !== "")
                                                 ? guestRow.modelData.name
                                                 : (guestRow.modelData.email || "")
@@ -1224,7 +1285,8 @@ Dialog {
                                             color: guestRow.isDeclined
                                                 ? dlg.mutedColor
                                                 : (guestRow.isAccepted ? theme.foreground : Qt.alpha(theme.foreground, 0.78))
-                                            elide: Text.ElideRight
+                                            selectionColor: Qt.alpha(theme.accent, 0.35)
+                                            selectedTextColor: theme.foreground
                                         }
 
                                         Label {
@@ -1240,15 +1302,15 @@ Dialog {
                     }
                 }
 
-                // 5. Description
+                // 5. Description (selectable RichText, clickable links, scrollable + Show more/less + Copy)
                 RowLayout {
-                    visible: (dlg.currentEvent.description || "") !== ""
+                    visible: (dlg.currentEvent.description || "").trim() !== ""
                     Layout.fillWidth: true
                     spacing: 12
 
                     Item {
                         Layout.preferredWidth: 22
-                        Layout.preferredHeight: 18
+                        Layout.preferredHeight: 22
                         Layout.alignment: Qt.AlignTop
 
                         RenIcon {
@@ -1259,19 +1321,86 @@ Dialog {
                         }
                     }
 
-                    ScrollView {
-                        id: descScroll
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        Layout.maximumHeight: 130
-                        clip: true
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        spacing: 6
 
-                        Label {
-                            width: descScroll.availableWidth
-                            text: dlg.currentEvent.description || ""
-                            font.pixelSize: 12
-                            color: Qt.alpha(theme.foreground, 0.85)
-                            wrapMode: Text.Wrap
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            ScrollView {
+                                id: descScroll
+                                readonly property int capHeight: dlg.viewDescExpanded ? 340 : 160
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.max(20, Math.min(capHeight, descText.contentHeight + 4))
+                                clip: true
+                                contentWidth: availableWidth
+                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                ScrollBar.vertical.policy: descText.contentHeight > capHeight ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+
+                                TextEdit {
+                                    id: descText
+                                    width: descScroll.availableWidth - (descText.contentHeight > descScroll.capHeight ? 10 : 0)
+                                    readOnly: true
+                                    selectByMouse: true
+                                    padding: 0
+                                    textFormat: TextEdit.RichText
+                                    text: dlg.formatDescriptionHtml(dlg.currentEvent.description)
+                                    font.pixelSize: 12
+                                    color: Qt.alpha(theme.foreground, 0.88)
+                                    selectionColor: Qt.alpha(theme.accent, 0.35)
+                                    selectedTextColor: theme.foreground
+                                    wrapMode: TextEdit.Wrap
+                                    onLinkActivated: function(link) { backend.openExternalUrl(link) }
+
+                                    ToolTip.visible: hoveredLink !== ""
+                                    ToolTip.delay: 350
+                                    ToolTip.text: hoveredLink
+                                }
+                            }
+
+                            RenButton {
+                                iconName: dlg.copiedDesc ? "check" : "copy"
+                                iconSize: 14
+                                variant: "ghost"
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignTop
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 350
+                                ToolTip.text: qsTr("Copy description")
+                                onClicked: {
+                                    backend.copyToClipboard(descText.getText(0, descText.length))
+                                    dlg.copiedDesc = true
+                                    copyResetTimer.restart()
+                                }
+                            }
+                        }
+
+                        // Expand / collapse toggle for long descriptions
+                        Rectangle {
+                            visible: descText.contentHeight > 160
+                            implicitWidth: descToggleLbl.implicitWidth + 12
+                            implicitHeight: 22
+                            radius: 0
+                            color: descToggleHover.hovered ? dlg.hoverBg : "transparent"
+
+                            Label {
+                                id: descToggleLbl
+                                anchors.centerIn: parent
+                                text: dlg.viewDescExpanded ? qsTr("Show less") : qsTr("Show more")
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: theme.accent
+                            }
+
+                            HoverHandler { id: descToggleHover }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: dlg.viewDescExpanded = !dlg.viewDescExpanded
+                            }
                         }
                     }
                 }
@@ -1342,6 +1471,7 @@ Dialog {
                         color: dlg.mutedColor
                         elide: Text.ElideRight
                     }
+                }
                 }
             }
 
