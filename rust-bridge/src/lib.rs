@@ -273,6 +273,43 @@ fn save_rencal_table(path: &Path, table: &toml::Table) -> Result<(), String> {
     std::fs::write(path, content).map_err(|e| format!("write config: {e}"))
 }
 
+fn read_qt_value<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    table
+        .get("qt")
+        .and_then(|v| v.as_table())
+        .and_then(|qt| qt.get(key))
+        .or_else(|| table.get(key))
+}
+
+fn set_qt_value(table: &mut toml::Table, key: &str, value: toml::Value) {
+    table.remove(key);
+    let qt = match table.get_mut("qt") {
+        Some(toml::Value::Table(t)) => t,
+        _ => {
+            table.insert("qt".to_string(), toml::Value::Table(toml::Table::new()));
+            match table.get_mut("qt") {
+                Some(toml::Value::Table(t)) => t,
+                _ => unreachable!(),
+            }
+        }
+    };
+    qt.insert(key.to_string(), value);
+}
+
+fn remove_qt_value(table: &mut toml::Table, key: &str) {
+    table.remove(key);
+    let remove_table = match table.get_mut("qt") {
+        Some(toml::Value::Table(qt)) => {
+            qt.remove(key);
+            qt.is_empty()
+        }
+        _ => false,
+    };
+    if remove_table {
+        table.remove("qt");
+    }
+}
+
 fn read_groups_from_table(table: &toml::Table) -> BTreeMap<String, Vec<String>> {
     let mut out = BTreeMap::new();
     if let Some(toml::Value::Table(groups)) = table.get("groups") {
@@ -799,7 +836,7 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         .and_then(|v| v.as_str())
         .unwrap_or("monday")
         .to_string();
-    let default_view = match rtable.get("default_view").and_then(|v| v.as_str()) {
+    let default_view = match read_qt_value(&rtable, "default_view").and_then(|v| v.as_str()) {
         Some("month") => "month".to_string(),
         Some("day") => "day".to_string(),
         Some("year") => "year".to_string(),
@@ -813,10 +850,14 @@ pub extern "C" fn rencal_bridge_get_snapshot(bridge: *mut RencalBridge) -> *mut 
         .get("show_week_numbers")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let default_reminder_minutes = rtable
-        .get("default_reminder_minutes")
-        .and_then(|v| v.as_integer())
-        .map(|n| n as i32)
+    let default_reminder_minutes = cfg
+        .default_reminders()
+        .and_then(|list| list.first().map(|r| r.minutes_before_start as i32))
+        .or_else(|| {
+            read_qt_value(&rtable, "default_reminder_minutes")
+                .and_then(|v| v.as_integer())
+                .map(|n| n as i32)
+        })
         .unwrap_or(10);
     let mut providers: Vec<String> = guard
         .providers()
@@ -1958,7 +1999,7 @@ pub extern "C" fn rencal_bridge_set_default_view(
         return err_json("expected month, week, day, or year");
     }
     let mut table = load_rencal_table(&bridge.rencal_config_path);
-    table.insert("default_view".to_string(), toml::Value::String(view_str));
+    set_qt_value(&mut table, "default_view", toml::Value::String(view_str));
     match save_rencal_table(&bridge.rencal_config_path, &table) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e),
@@ -2014,11 +2055,30 @@ pub extern "C" fn rencal_bridge_set_default_reminder(
         return err_json("bridge not initialized");
     }
     let bridge = unsafe { &*bridge };
+    let mut guard = bridge.caldir.write();
+    let mut cfg = guard.config().clone();
+    if minutes < 0 {
+        cfg.set_default_reminders(None);
+    } else {
+        cfg.set_default_reminders(Some(vec![caldir_core::Reminder::from_minutes(
+            minutes as i64,
+        )]));
+    }
+    if let Err(e) = guard.save_config(cfg) {
+        return err_json(format!("{e}"));
+    }
+    drop(guard);
+
     let mut table = load_rencal_table(&bridge.rencal_config_path);
-    table.insert(
-        "default_reminder_minutes".to_string(),
-        toml::Value::Integer(minutes as i64),
-    );
+    if minutes < 0 {
+        set_qt_value(
+            &mut table,
+            "default_reminder_minutes",
+            toml::Value::Integer(-1),
+        );
+    } else {
+        remove_qt_value(&mut table, "default_reminder_minutes");
+    }
     match save_rencal_table(&bridge.rencal_config_path, &table) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e),
@@ -3061,5 +3121,66 @@ print(json.dumps({{"status": "success", "data": []}}))
         assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), Some("11"));
         apply_google_event_color(&mut ev, Some("#d50000"), false);
         assert_eq!(ev.x_property("X-GOOGLE-COLOR-ID"), None);
+    }
+
+    #[test]
+    fn config_flags_stay_non_colliding_with_upstream_rencal_and_caldir() {
+        let env = TestEnv::new("config_compat");
+        let rencal_cfg = env.root.join("rencal.toml");
+        std::fs::write(
+            &rencal_cfg,
+            "notifications_enabled = false\n\
+             auto_sync_enabled = true\n\
+             first_day_of_week = \"monday\"\n\
+             show_week_numbers = false\n\
+             extra_time_zones = [\"America/New_York\"]\n\
+             \n\
+             [theme]\n\
+             mode = \"single\"\n\
+             single = \"nord\"\n\
+             \n\
+             [groups]\n\
+             Work = [\"work\"]\n",
+        )
+        .unwrap();
+
+        let cal_c = CString::new(env.caldir_cfg.to_string_lossy().as_ref()).unwrap();
+        let ren_c = CString::new(rencal_cfg.to_string_lossy().as_ref()).unwrap();
+        let raw_bridge = rencal_bridge_init(cal_c.as_ptr(), ren_c.as_ptr(), std::ptr::null());
+        assert!(!raw_bridge.is_null());
+
+        let day_c = CString::new("day").unwrap();
+        rencal_bridge_free_string(rencal_bridge_set_default_view(raw_bridge, day_c.as_ptr()));
+        rencal_bridge_free_string(rencal_bridge_set_default_reminder(raw_bridge, 15));
+
+        // Check rencal.toml preserves upstream fields and keeps Qt-only keys under [qt].
+        let raw_toml = std::fs::read_to_string(&rencal_cfg).unwrap();
+        let parsed: toml::Table = toml::from_str(&raw_toml).unwrap();
+        assert_eq!(parsed["notifications_enabled"].as_bool(), Some(false));
+        assert_eq!(
+            parsed["theme"].as_table().unwrap()["single"].as_str(),
+            Some("nord")
+        );
+        assert!(parsed.get("default_view").is_none());
+        assert!(parsed.get("default_reminder_minutes").is_none());
+        assert_eq!(
+            parsed["qt"].as_table().unwrap()["default_view"].as_str(),
+            Some("day")
+        );
+
+        // Check caldir.toml received native default_reminders.
+        let caldir_toml = std::fs::read_to_string(&env.caldir_cfg).unwrap();
+        assert!(caldir_toml.contains("default_reminders"));
+
+        // Turning reminders off (-1) clears caldir default_reminders and persists via [qt].
+        rencal_bridge_free_string(rencal_bridge_set_default_reminder(raw_bridge, -1));
+        let snap_raw = rencal_bridge_get_snapshot(raw_bridge);
+        let snap: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(snap_raw) }.to_str().unwrap()).unwrap();
+        rencal_bridge_free_string(snap_raw);
+        assert_eq!(snap["data"]["default_view"], "day");
+        assert_eq!(snap["data"]["default_reminder_minutes"], -1);
+
+        rencal_bridge_destroy(raw_bridge);
     }
 }
