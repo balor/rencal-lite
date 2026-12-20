@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=renCal Lite
+Comment=Fast native calendar app for Omarchy and caldir
+Exec=rencal-lite %f
+Icon=rencal-lite
+Terminal=false
+Categories=Office;Calendar;
+MimeType=text/calendar;
+StartupWMClass=rencal-lite

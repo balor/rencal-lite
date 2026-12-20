@@ -170,13 +170,13 @@ void ReminderScheduler::sendDbusNotification(
         return;
 
     QVariantMap hints;
-    hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("rencal-qt"));
+    hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("rencal-lite"));
     hints.insert(QStringLiteral("category"), QStringLiteral("x-gnome.event"));
     QDBusPendingCall call = notify.asyncCall(
         QStringLiteral("Notify"),
-        QStringLiteral("renCal"),
+        QStringLiteral("renCal Lite"),
         static_cast<quint32>(0),
-        QStringLiteral("rencal-qt"),
+        QStringLiteral("rencal-lite"),
         title,
         body,
         actions,

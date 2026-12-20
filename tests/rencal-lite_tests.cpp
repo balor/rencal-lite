@@ -1536,4 +1536,4 @@ print(json.dumps({"status": "error", "error": err}))
 };
 
 QTEST_MAIN(renCalTests)
-#include "rencal-qt_tests.moc"
+#include "rencal-lite_tests.moc"

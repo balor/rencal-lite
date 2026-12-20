@@ -383,7 +383,7 @@ impl PersistentEventCache {
         let hash = fnv1a64(canonical.to_string_lossy().as_bytes());
         dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("rencal-qt")
+            .join("rencal-lite")
             .join(format!("index-v1-{hash:016x}.bin"))
     }
 

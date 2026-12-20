@@ -1,4 +1,4 @@
-// rencal-qt — one line on what it does.
+// rencal-lite — lightweight native Qt Quick calendar client for renCal & caldir.
 
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -27,14 +27,14 @@ int main(int argc, char *argv[]) {
 #endif
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("rencal-qt");
+    app.setApplicationName("rencal-lite");
     app.setApplicationVersion("0.1.0");
 
-    // Matches the window to rencal-qt.desktop, so the compositor (Wayland app_id)
+    // Matches the window to rencal-lite.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("rencal-qt");
-    app.setWindowIcon(QIcon::fromTheme("rencal-qt", QIcon(":/rencal-qt.svg")));
+    app.setDesktopFileName("rencal-lite");
+    app.setWindowIcon(QIcon::fromTheme("rencal-lite", QIcon(":/rencal-lite.svg")));
 
     QQuickStyle::setStyle("Material");
 

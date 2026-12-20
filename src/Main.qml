@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 820
     minimumHeight: 540
     visible: true
-    title: "renCal"
+    title: "renCal Lite"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark

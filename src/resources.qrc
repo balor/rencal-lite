@@ -18,7 +18,7 @@
         <file alias="ImportDialog.qml">ImportDialog.qml</file>
         <file alias="SearchDialog.qml">SearchDialog.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
-        <file alias="rencal-qt.svg">../share/rencal-qt.svg</file>
+        <file alias="rencal-lite.svg">../share/rencal-lite.svg</file>
         <file alias="i18n/ar.json">i18n/ar.json</file>
         <file alias="i18n/bg.json">i18n/bg.json</file>
         <file alias="i18n/bn.json">i18n/bn.json</file>
