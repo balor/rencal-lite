@@ -16,12 +16,15 @@ Item {
     property var monthsData: []
 
     function refreshMonths() {
+        if (!visible)
+            return
         const y = parseInt(backend.activeDateKey.slice(0, 4), 10)
         if (!isNaN(y) && y > 0)
             activeYear = y
         monthsData = backend.yearMonths(activeYear)
     }
 
+    onVisibleChanged: if (visible) refreshMonths()
     Component.onCompleted: refreshMonths()
 
     Connections {

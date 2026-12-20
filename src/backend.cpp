@@ -22,7 +22,17 @@
 #include <algorithm>
 #include <functional>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 namespace {
+
+void trimHeap() {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
 
 class FnTask : public QRunnable {
 public:
@@ -786,6 +796,7 @@ void Backend::loadEventsForRange(const QDate &centerDate) {
                     syncNow();
                 }
             }
+            trimHeap();
         }, Qt::QueuedConnection);
     }));
 }
@@ -1483,6 +1494,7 @@ void Backend::startSync(const QStringList &slugs, bool forceDeletes) {
                 if (!self->m_autoSyncMaxWait.isActive())
                     self->m_autoSyncMaxWait.start();
             }
+            trimHeap();
         }, Qt::QueuedConnection);
     }));
 }

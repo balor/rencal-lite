@@ -11,11 +11,21 @@
 #include <QTimer>
 #include <QUrl>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+#ifdef __GLIBC__
+    // Limit per-thread glibc malloc arenas so worker threads don't retain dozens of MiB
+    // in fragmented thread-local heaps on high-core CPUs.
+    mallopt(M_ARENA_MAX, 2);
+#endif
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("rencal-qt");
     app.setApplicationVersion("0.1.0");

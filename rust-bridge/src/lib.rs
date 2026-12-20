@@ -750,12 +750,25 @@ pub extern "C" fn rencal_bridge_init(
         isolated,
     );
 
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(4, 16))
-        .unwrap_or(8);
+    // Cap Rayon's global thread pool so high-core CPUs don't keep 16-24 idle worker threads
+    // and per-thread glibc malloc arenas alive after cold .ics parsing finishes.
+    static RAYON_INIT: std::sync::Once = std::sync::Once::new();
+    RAYON_INIT.call_once(|| {
+        let rayon_threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(4);
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(rayon_threads)
+            .build_global();
+    });
+
+    // Remote sync is I/O-bound (provider subprocesses + HTTP); 2 async workers easily saturate
+    // concurrent calendar syncs, and idle blocking threads exit after 10s.
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .worker_threads(workers)
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_keep_alive(std::time::Duration::from_secs(10))
         .build()
     else {
         return std::ptr::null_mut();

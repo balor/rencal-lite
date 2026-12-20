@@ -25,7 +25,47 @@ ApplicationWindow {
     readonly property color hoverBg: Qt.alpha(theme.foreground, 0.15)
     readonly property color popoverBg: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
 
-    readonly property bool typing: eventDialog.opened || searchDialog.opened || settingsDialog.opened || importDialog.opened || errorDetailsDialog.opened || overflowPopup.opened || viewMenu.opened || groupMenu.opened || eventContextMenu.opened
+    property EventDialog eventDialog: null
+    property SettingsDialog settingsDialog: null
+    property ImportDialog importDialog: null
+
+    readonly property bool typing: (eventDialog !== null && eventDialog.opened)
+        || searchDialog.opened
+        || (settingsDialog !== null && settingsDialog.opened)
+        || (importDialog !== null && importDialog.opened)
+        || errorDetailsDialog.opened
+        || overflowPopup.opened
+        || viewMenu.opened
+        || groupMenu.opened
+        || eventContextMenu.opened
+
+    function ensureEventDialog() {
+        if (eventDialog === null)
+            eventDialog = eventDialogComponent.createObject(win)
+        return eventDialog
+    }
+
+    function openSettings(tab) {
+        if (settingsDialog === null) {
+            settingsDialog = settingsDialogComponent.createObject(win)
+            settingsDialog.importIcsRequested.connect(win.openImportPicker)
+        }
+        if (tab !== undefined)
+            settingsDialog.tabIndex = tab
+        settingsDialog.open()
+    }
+
+    function openImportFile(path) {
+        if (importDialog === null)
+            importDialog = importDialogComponent.createObject(win)
+        importDialog.openForFile(path)
+    }
+
+    function openImportPicker() {
+        if (importDialog === null)
+            importDialog = importDialogComponent.createObject(win)
+        importDialog.openPicker()
+    }
 
     onActiveChanged: {
         if (active)
@@ -37,14 +77,14 @@ ApplicationWindow {
     Connections {
         target: backend
         function onIcsImportRequested(path) {
-            importDialog.openForFile(path)
+            win.openImportFile(path)
         }
         function onNotificationOpenEventRequested(eventKey) {
             win.raise()
             win.requestActivate()
             const ev = backend.eventByKey(eventKey)
             if (ev && ev.key)
-                eventDialog.openForView(ev)
+                win.ensureEventDialog().openForView(ev)
         }
     }
 
@@ -64,11 +104,11 @@ ApplicationWindow {
     Shortcut { sequence: "3"; enabled: !win.typing; onActivated: backend.setViewMode(2) }
     Shortcut { sequence: "Y"; enabled: !win.typing; onActivated: backend.setViewMode(3) }
     Shortcut { sequence: "4"; enabled: !win.typing; onActivated: backend.setViewMode(3) }
-    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false) }
-    Shortcut { sequence: "C"; enabled: !win.typing; onActivated: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false) }
-    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: eventDialog.openForQuickAdd(backend.activeDateKey) }
+    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: win.ensureEventDialog().openForCreate(backend.activeDateKey, 9 * 60, false) }
+    Shortcut { sequence: "C"; enabled: !win.typing; onActivated: win.ensureEventDialog().openForCreate(backend.activeDateKey, 9 * 60, false) }
+    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: win.ensureEventDialog().openForQuickAdd(backend.activeDateKey) }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.syncNow() }
-    Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.open() }
+    Shortcut { sequence: ","; enabled: !win.typing; onActivated: win.openSettings() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.selectedEventKey !== ""; onActivated: win.deleteSelectedEvent() }
     Shortcut { sequence: "Backspace"; enabled: !win.typing && backend.selectedEventKey !== ""; onActivated: win.deleteSelectedEvent() }
@@ -78,7 +118,7 @@ ApplicationWindow {
         backend.selectEvent(key)
         const ev = backend.selectedEvent
         if (ev && ev.key)
-            eventDialog.openForView(ev)
+            win.ensureEventDialog().openForView(ev)
     }
 
     function openEventContextMenu(key, sceneX, sceneY) {
@@ -99,8 +139,9 @@ ApplicationWindow {
         if (!ev || !ev.key || ev.readOnly)
             return
         if (ev.isRecurring) {
-            eventDialog.openForView(ev)
-            eventDialog.requestDelete()
+            const dlg = win.ensureEventDialog()
+            dlg.openForView(ev)
+            dlg.requestDelete()
         } else {
             backend.deleteEvent(ev.calendarSlug, ev.id)
         }
@@ -121,7 +162,7 @@ ApplicationWindow {
                 Layout.preferredWidth: 280
                 Layout.fillHeight: true
                 onNewEventRequested: function(dateKey) {
-                    eventDialog.openForCreate(dateKey, 9 * 60, false)
+                    win.ensureEventDialog().openForCreate(dateKey, 9 * 60, false)
                 }
                 onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
                 onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
@@ -165,7 +206,7 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.delay: 350
                             ToolTip.text: qsTr("New event (N)")
-                            onClicked: eventDialog.openForCreate(backend.activeDateKey, 9 * 60, false)
+                            onClicked: win.ensureEventDialog().openForCreate(backend.activeDateKey, 9 * 60, false)
                         }
 
                         RenButton {
@@ -185,7 +226,7 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.delay: 350
                             ToolTip.text: qsTr("Settings")
-                            onClicked: settingsDialog.open()
+                            onClicked: win.openSettings()
                         }
 
                         RenButton {
@@ -374,10 +415,7 @@ ApplicationWindow {
                             fontSize: 11
                             uppercase: true
                             Layout.preferredHeight: 26
-                            onClicked: {
-                                settingsDialog.tabIndex = 1
-                                settingsDialog.open()
-                            }
+                            onClicked: win.openSettings(1)
                         }
 
                         RenButton {
@@ -452,10 +490,10 @@ ApplicationWindow {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
                         onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
                         onDayDoubleClicked: function(dateKey) {
-                            eventDialog.openForCreate(dateKey, 9 * 60, false)
+                            win.ensureEventDialog().openForCreate(dateKey, 9 * 60, false)
                         }
                         onCreateDayRangeSelected: function(startDateKey, endDateKey) {
-                            eventDialog.openForCreate(startDateKey, 0, true, endDateKey, 24 * 60)
+                            win.ensureEventDialog().openForCreate(startDateKey, 0, true, endDateKey, 24 * 60)
                         }
                         onOverflowClicked: function(dateKey, events) {
                             overflowPopup.dateKey = dateKey
@@ -468,21 +506,28 @@ ApplicationWindow {
                         onEventClicked: function(eventKey) { win.openEventByKey(eventKey) }
                         onEventContextMenuRequested: function(eventKey, sx, sy) { win.openEventContextMenu(eventKey, sx, sy) }
                         onSlotDoubleClicked: function(dateKey, startMinutes) {
-                            eventDialog.openForCreate(dateKey, startMinutes, false)
+                            win.ensureEventDialog().openForCreate(dateKey, startMinutes, false)
                         }
                         onCreateRangeSelected: function(dateKey, startMinutes, endMinutes) {
-                            eventDialog.openForCreate(dateKey, startMinutes, false, dateKey, endMinutes)
+                            win.ensureEventDialog().openForCreate(dateKey, startMinutes, false, dateKey, endMinutes)
                         }
                     }
 
-                    YearCalendarView {
-                        onDaySelected: function(dateKey, openDayView) {
-                            backend.selectDate(dateKey)
-                            backend.setViewMode(openDayView ? 2 : 1)
-                        }
-                        onMonthSelected: function(dateKey) {
-                            backend.selectDate(dateKey)
-                            backend.setViewMode(0)
+                    Loader {
+                        id: yearViewLoader
+                        active: backend.viewMode === 3
+                        source: "YearCalendarView.qml"
+
+                        Connections {
+                            target: yearViewLoader.item
+                            function onDaySelected(dateKey, openDayView) {
+                                backend.selectDate(dateKey)
+                                backend.setViewMode(openDayView ? 2 : 1)
+                            }
+                            function onMonthSelected(dateKey) {
+                                backend.selectDate(dateKey)
+                                backend.setViewMode(0)
+                            }
                         }
                     }
                 }
@@ -740,7 +785,10 @@ ApplicationWindow {
         }
     }
 
-    EventDialog { id: eventDialog }
+    Component {
+        id: eventDialogComponent
+        EventDialog {}
+    }
 
     SearchDialog {
         id: searchDialog
@@ -750,9 +798,9 @@ ApplicationWindow {
         }
     }
 
-    SettingsDialog {
-        id: settingsDialog
-        onImportIcsRequested: importDialog.openPicker()
+    Component {
+        id: settingsDialogComponent
+        SettingsDialog {}
     }
 
     // Full error details dialog (selectable log + actionable Google OAuth recovery tip)
@@ -932,8 +980,7 @@ ApplicationWindow {
                     uppercase: true
                     onClicked: {
                         errorDetailsDialog.close()
-                        settingsDialog.tabIndex = 1
-                        settingsDialog.open()
+                        win.openSettings(1)
                     }
                 }
 
@@ -947,7 +994,10 @@ ApplicationWindow {
         }
     }
 
-    ImportDialog { id: importDialog }
+    Component {
+        id: importDialogComponent
+        ImportDialog {}
+    }
 
     // Window-wide .ics drag-and-drop overlay
     DropArea {
@@ -971,7 +1021,7 @@ ApplicationWindow {
             for (let i = 0; i < drop.urls.length; ++i) {
                 const u = drop.urls[i].toString()
                 if (u.toLowerCase().endsWith(".ics")) {
-                    importDialog.openForFile(u)
+                    win.openImportFile(u)
                     break
                 }
             }
@@ -1027,7 +1077,7 @@ ApplicationWindow {
                 onClicked: {
                     const ev = eventContextMenu.targetEvent
                     eventContextMenu.close()
-                    eventDialog.openForEdit(ev)
+                    win.ensureEventDialog().openForEdit(ev)
                 }
             }
 
@@ -1129,8 +1179,9 @@ ApplicationWindow {
                     const ev = eventContextMenu.targetEvent
                     eventContextMenu.close()
                     if (ev.isRecurring) {
-                        eventDialog.openForView(ev)
-                        eventDialog.requestDelete()
+                        const dlg = win.ensureEventDialog()
+                        dlg.openForView(ev)
+                        dlg.requestDelete()
                     } else {
                         backend.deleteEvent(ev.calendarSlug, ev.id)
                     }
